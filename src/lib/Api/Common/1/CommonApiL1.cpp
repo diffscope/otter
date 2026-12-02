@@ -39,10 +39,15 @@ namespace otter::Api::Common::L1 {
 
         // Checks that the declared range of a knob is ordered and holds its default. The two
         // numeric readers pass declarations of different types, and one template serves both.
+        //
+        // The comparisons are written so that a value that is not a number fails them: a NaN
+        // satisfies neither half of an ordering, and a positive test would therefore accept it.
         template <typename KnobType>
         srt::Expected<void> checkKnobRange(const KnobType &knob, std::string_view what) {
-            if (knob.minimum > knob.maximum || knob.defaultValue < knob.minimum ||
-                knob.defaultValue > knob.maximum) {
+            const bool ordered = knob.minimum <= knob.maximum;
+            const bool holdsDefault = knob.minimum <= knob.defaultValue &&
+                                      knob.defaultValue <= knob.maximum;
+            if (!ordered || !holdsDefault) {
                 return srt::Error(srt::Error::InvalidFormat,
                                   std::string(what) + " must have minimum <= default <= maximum");
             }
@@ -61,7 +66,9 @@ namespace otter::Api::Common::L1 {
             if (!given) {
                 return knob.defaultValue;
             }
-            if (*given < knob.minimum || *given > knob.maximum) {
+            // The negation of a range test, so that a value that is not a number is rejected: a NaN
+            // compares false against both bounds, and the range test therefore fails.
+            if (!(*given >= knob.minimum && *given <= knob.maximum)) {
                 return srt::Error(
                     srt::Error::InvalidArgument,
                     std::string(what) + " must be between " + std::to_string(knob.minimum) +

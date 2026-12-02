@@ -689,6 +689,17 @@ namespace otter::game {
                 for (std::size_t i = 0; i < durations.size(); ++i) {
                     const double length = durations[i];
                     const double confidence = estimated.confidences[i];
+                    // A value that is not a finite number cannot be placed on a timeline: a NaN
+                    // duration moves every later note to a NaN position, and a negative one
+                    // reverses them. Both are reported instead of being laid out.
+                    if (!std::isfinite(length) || length < 0 ||
+                        !std::isfinite(confidence) ||
+                        !std::isfinite(static_cast<double>(estimated.keys[i]))) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the estimator model returned a value that is not a "
+                                          "finite number at index " +
+                                              std::to_string(i));
+                    }
                     if (confidence >= cutoff) {
                         result->notes.push_back({static_cast<int>(std::lround(estimated.keys[i])),
                                                  startTime + at, length, confidence});

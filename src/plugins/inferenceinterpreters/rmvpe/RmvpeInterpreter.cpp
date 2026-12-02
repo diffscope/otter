@@ -135,6 +135,15 @@ namespace otter::rmvpe {
                     return f0.takeError();
                 }
                 result->f0 = f0.take();
+                // The contract states a held frame as zero and never as a non-number, so a value
+                // that is not finite describes output the caller cannot consume.
+                for (const auto value : result->f0) {
+                    if (!std::isfinite(value)) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the rmvpe model returned a frequency that is not a "
+                                          "finite number");
+                    }
+                }
 
                 const auto &uv = outputs.at(tensors::UV);
                 if (uv->dataType() != ds::ITensor::Bool) {
