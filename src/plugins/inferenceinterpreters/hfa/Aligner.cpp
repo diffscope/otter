@@ -523,6 +523,13 @@ namespace otter::hfa {
         }
 
         std::vector<float> edgeLogits = std::move(phEdgeLogits);
+        // The contract requires one edge logit per frame, in both directions: a shorter array
+        // would be indexed past its end by the decode.
+        if (edgeLogits.size() < static_cast<std::size_t>(numFrames)) {
+            return srt::Error(srt::Error::InvalidArgument,
+                              "ph_edge_logits holds " + std::to_string(edgeLogits.size()) +
+                                  " values for " + std::to_string(numFrames) + " frames");
+        }
         if (edgeLogits.size() > static_cast<std::size_t>(numFrames)) {
             edgeLogits.resize(numFrames);
         }

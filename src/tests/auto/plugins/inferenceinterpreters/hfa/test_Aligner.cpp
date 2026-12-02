@@ -58,4 +58,12 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     auto empty = aligner.decode({}, {}, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!empty);
     BOOST_CHECK(empty.error().code() == srt::Error::InvalidArgument);
+
+    // Edge logits shorter than the frames the audio yields are refused instead of being indexed
+    // past their end by the decode.
+    const std::vector<std::vector<float>> frames(2, std::vector<float>(100, 0.0f));
+    const std::vector<float> shortEdges(99, 0.0f);
+    auto shortEdgesResult = aligner.decode(frames, shortEdges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!shortEdgesResult);
+    BOOST_CHECK(shortEdgesResult.error().code() == srt::Error::InvalidArgument);
 }
