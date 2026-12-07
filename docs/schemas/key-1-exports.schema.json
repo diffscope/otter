@@ -1,0 +1,36 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://github.com/diffscope/otter/docs/schemas/key-1-exports.schema.json",
+    "title": "org.openvpi.otter.inference.Key Level 1 exports",
+    "description": "Properties declared by a key analysis contribution: the audio format that a host must prepare and how many alternates a result carries. The interface and level define the syntax, independent of the variant.",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["sampleRate"],
+    "properties": {
+        "sampleRate": {
+            "description": "Input sample rate in hertz. The host resamples the audio to this rate; the module never resamples.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+        },
+        "channelCount": {
+            "description": "Input channel count. The module averages input with more channels down to this count and rejects input with fewer channels.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "default": 1
+        },
+        "maxSegmentDuration": {
+            "description": "Maximum duration of the audio accepted by one execution, in seconds. No limit applies if absent. When the field is declared, the host slices the audio so that no segment exceeds it.",
+            "type": "number",
+            "exclusiveMinimum": 0
+        },
+        "alternatives": {
+            "description": "How many alternates a result carries beyond the best key. A host displays them so that a disagreement between close candidates stays visible.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "default": 3
+        }
+    }
+}

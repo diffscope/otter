@@ -4,7 +4,21 @@ add_auto_test(test_AnalysisExecutive_Load.cpp synthrt-otter)
 
 add_auto_test(test_AnalysisExecutive.cpp synthrt-otter)
 
-set(_otter_tests test_AnalysisError test_AnalysisExecutive_Load test_AnalysisExecutive)
+add_auto_test(test_TempoExports.cpp synthrt-otter)
+
+add_auto_test(test_KeyExports.cpp synthrt-otter)
+if(TARGET test_KeyExports)
+    target_compile_definitions(test_KeyExports PRIVATE
+        OTTER_TEST_SKIP_EXIT_CODE=${OTTER_TEST_SKIP_EXIT_CODE}
+    )
+endif()
+if(TARGET test_TempoExports)
+    target_compile_definitions(test_TempoExports PRIVATE
+        OTTER_TEST_SKIP_EXIT_CODE=${OTTER_TEST_SKIP_EXIT_CODE}
+    )
+endif()
+
+set(_otter_tests test_AnalysisError test_AnalysisExecutive_Load test_AnalysisExecutive test_TempoExports test_KeyExports)
 
 # Every test receives the environment that the parent directory computes.
 foreach(_test IN LISTS _otter_tests)
