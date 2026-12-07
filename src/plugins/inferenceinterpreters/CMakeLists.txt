@@ -48,6 +48,8 @@ if(OTTER_HAS_DSINFER)
     # The aligner that reads the five exported graphs: the spectrogram front end, the acoustic
     # model, the scoring inputs, the word scores and the selection that turns them into frames.
     otter_add_interpreter_plugin(ottertifa tifa LINKS_PRIVATE ${_onnx_links})
+    otter_add_interpreter_plugin(otterbeatthis beatthis LINKS_PRIVATE ${_onnx_links})
+    otter_add_interpreter_plugin(otterk10 k10 LINKS_PRIVATE ${_onnx_links})
 endif()
 
 # The ggml providers drive the command line tools of the game.cpp and tifa.cpp releases as child

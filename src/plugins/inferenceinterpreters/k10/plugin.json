@@ -1,0 +1,10 @@
+{
+    "name": "otterk10",
+    "interpreters": [
+        {
+            "interface": "org.openvpi.otter.inference.Key",
+            "level": 1,
+            "variant": "k10"
+        }
+    ]
+}

@@ -55,8 +55,12 @@ if(OTTER_HAS_DSINFER)
         otterhfa_objects ${_onnx_test_links})
     otter_add_interpreter_test(tifa/test_TifaInterpreter.cpp tifa
         ottertifa_objects ${_onnx_test_links})
+    otter_add_interpreter_test(beatthis/test_BeatThisInterpreter.cpp beatthis
+        otterbeatthis_objects ${_onnx_test_links})
+    otter_add_interpreter_test(k10/test_KeyInterpreter.cpp k10
+        otterk10_objects ${_onnx_test_links})
     list(APPEND _otter_plugin_tests test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter
-                                    test_TifaInterpreter)
+                                    test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter)
 endif()
 
 # The ggml providers exist only in a build that named their engines, so their tests exist only
@@ -126,7 +130,7 @@ endif()
 # Missing fixtures, driver or runtime at run time are reported with the skip status, which ctest
 # shows as a skip rather than a pass.
 foreach(_model_test IN ITEMS test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter
-                             test_TifaInterpreter)
+                             test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter)
     if(TARGET ${_model_test})
         if(_otter_can_make_fixtures)
             add_dependencies(${_model_test} otter_model_fixtures)
