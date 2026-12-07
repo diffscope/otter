@@ -1,6 +1,6 @@
 # 包与出厂声明
 
-包是包声明加声明所引用的模型文件，出厂变体有四个：`rmvpe`、`game`、`hfa`、`tifa`。**声明不入库**：本仓不含声明，只有装配与校验它们的脚本与文档，声明本身由打包时用 `--declarations <目录>` 指向打包机上的一份目录（一个变体一个子目录）。发布素材因此与本仓解耦——权重、词表与词典同样不入库：它们都是训练产物，各有自己的来源与再分发条件，与声明一起作为包发布即可，仓库的历史不必跟着模型走。`packages/` 已移出 git 跟踪（`git rm --cached` 加上 `.gitignore` 末尾的 `/packages/`）；本机若仍留着这一份，可以直接把它当作 `--declarations`。
+包是包声明加声明所引用的模型文件，出厂变体有七个：`rmvpe`、`game`、`hfa`、`tifa`、`tempo`、`key`、`ved`。本次发布只发六个，`ved` 不发：它的声明与模型都已就绪，但 otter 目前没有 `ved` 的解释器插件，包里没有能应答的模块，因此本次不发布它。**声明不入库**：本仓不含声明，只有装配与校验它们的脚本与文档，声明本身由打包时用 `--declarations <目录>` 指向打包机上的一份目录（一个变体一个子目录）。发布素材因此与本仓解耦——权重、词表与词典同样不入库：它们都是训练产物，各有自己的来源与再分发条件，与声明一起作为包发布即可，仓库的历史不必跟着模型走。`packages/` 已移出 git 跟踪（`git rm --cached` 加上 `.gitignore` 末尾的 `/packages/`）；本机若仍留着这一份，可以直接把它当作 `--declarations`。
 
 | 声明子目录 | 契约 | 变体 | 模型（打包时复制） |
 | :-- | :-- | :-- | :-- |
@@ -8,6 +8,11 @@
 | `game/` | `org.openvpi.otter.inference.Note` | `game` | `encoder`、`segmenter`、`estimator`、`bd2dur`、`dur2bd` 五个 ONNX 模型（44.1 kHz） |
 | `hfa/` | `org.openvpi.otter.inference.Align` | `hfa` | `model.onnx` 及模型自带的 `config.json`、`vocab.json` 与三部词典（44.1 kHz） |
 | `tifa/` | `org.openvpi.otter.inference.Align` | `tifa` | `spectrogram`、`model`、`prepare`、`score`、`select` 五个 ONNX（由上游导出器产出）及导出的 `config.json`、`vocabulary.json` 与四本词典（48 kHz） |
+| `tempo/` | `org.openvpi.otter.inference.Tempo` | `beatthis` | `model.onnx`（22.05 kHz，Beat This! small0 整图，MIT） |
+| `key/` | `org.openvpi.otter.inference.Key` | `k10` | `model.onnx`（由 `scripts/export-key-onnx.py` 从 K10 权重导出，MIT；只含网络尾（输入为 `log1p(|CQT|)` 的 192 个 bin，CQT 由 `otter::cqt` 按 librosa 语义计算），`configuration` 的 `labels` 给出 24 个输出类的含义） |
+| `ved/` | `org.openvpi.otter.inference.Align` | `ved` | `model.onnx` 及模型自带的 `config.json` 与 `vocabulary.json`（48 kHz，给已对齐的序列标注非语音事件），本次不发布 |
+
+`tempo` 与 `key` 是**分析整段音频**的契约，与前面五个逐段的契约不同：它们各自返回一个结果（曲速与拍点、调性与置信度），没有帧网格。两者的权重都可以再分发（MIT），因此包内随附各自的上游许可原文：`tempo` 的 MIT 版权人是 JKU 的 Institute of Computational Perception，`key` 的 MIT 版权人是 John Hurliman（K10 权重，由 `scripts/export-key-onnx.py` 导出，该脚本把检查点旁边的 `LICENSE` 原样放进包内）。上游检查点（`.pt`）只是导出脚本的输入，不进包也不入库。
 
 另有两个 ggml 变体 `game-ggml`（`Note`）与 `tifa-ggml`（`Align`），它们**不跑 ONNX 图，而是把引擎自己的 release 当包**：包内必须有引擎的可执行文件、GGUF 权重与引擎自带的 ggml 运行库，声明用 `configuration` 的 `cli`／`model`／`dictionaries` 指到它们。两者**不在 `models-v0.1` 里**，需要单独下载引擎归档（game.cpp 的 `game_ggml-<平台>-<后端>.oudep`、tifa.cpp 的 `tifa-cli-<平台>-<精度>.tar.gz`）；包里没有引擎文件时创建分析器直接失败（`cannot find the game/tifa CLI at <path>`），**不会回退到 ONNX 变体**。安装步骤、平台矩阵、运行代价与示例声明见 [GgmlProviders.md](GgmlProviders.md)。
 
@@ -17,19 +22,25 @@
 
 - `$version`：声明所用的规范版本，当前为 `1.0`。
 - `id`：包标识，写作 `otter/<变体>`。
-- `version` 与 `compatVersion`：包版本与它可以替换的版本，四个声明取值一致（见下节）。
+- `version` 与 `compatVersion`：包版本与它可以替换的版本，七个声明取值一致（见下节）。
 - `runtimeLevel`：本包依赖的 synthrt Runtime 级别，当前为 `1`。
+- `vendor`、`description`、`url`：发布者、介绍文字与网站，取值来自 `CMakeLists.txt` 的 `project()`（`vendor` 是包标识的命名空间 `otter`，`description` 与 `url` 是 `DESCRIPTION` 与 `HOMEPAGE_URL`）。装配时 `make-package.py` 会补齐这三项，因此各声明不必重复它们；声明里若写了与项目不同的 `vendor` 或 `url`，装配直接报错，而 `description` 可以写成本包自己的文字，缺省时用项目的那一句。
+- `license`、`readme`：多语言路径，指向包内的许可协议与介绍文本，值就是包内的文件名。这两项由装配决定：`make-package.py` 只在包里确实带着 `LICENSE` 或 `README`/`README.md`/`README.txt` 时才写，`--license` 指定的文件以 `LICENSE` 落进包内；声明里写了却没有对应文件的，装配报错。
 - `contributions.inference[]`：本包提供的分析模块，每项为 `id`（贡献 id，包内唯一）与 `path`（该模块的清单，相对包根，写作 `./inferences/<id>/inference.json`）。
 
 `inferences/<id>/inference.json` 按 spec 2.4 分成两块，键的含义如下：
 
 - `interface`、`level`、`variant`、`name`：模块实现的契约、契约级别、变体名与显示名。宿主按 `interface` 与 `level` 索取模块，`variant` 说明它由哪个变体实现。
-- `exports`：契约面，宿主读取，形状由契约规定并发布为 JSON Schema（`docs/schemas/`）。四个变体都写 `sampleRate`、`channelCount` 与 `maxSegmentDuration`，宿主据此准备音频并按上限切片；F0 另有 `interval`（帧间隔）；Note 与 Align 另有 `languages` 与 `defaultLanguage`（宿主语言的 ISO 639-3 代码，后者为未指定语言时的默认值）；Note 另有 `supportsKnownNotes`；Align 另有 `silenceLabel`，能自行检测非语音的变体（`hfa`）还写 `nonSpeechPhonemes` 与 `defaultNonSpeechPhonemes`。`knobs` 逐旋钮给出取值域与默认值，未列出的旋钮该模块不采用（`tifa` 未声明 `knobs`）。
+- `exports`：契约面，宿主读取，形状由契约规定并发布为 JSON Schema（`docs/schemas/`）。每个变体都写 `sampleRate`、`channelCount` 与 `maxSegmentDuration`（Key 另有 `alternatives`），宿主据此准备音频并按上限切片；F0 另有 `interval`（帧间隔）；Note 与 Align 另有 `languages` 与 `defaultLanguage`（宿主语言的 ISO 639-3 代码，后者为未指定语言时的默认值）；Note 另有 `supportsKnownNotes`；Align 另有 `silenceLabel`，能自行检测非语音的变体（`hfa`）还写 `nonSpeechPhonemes` 与 `defaultNonSpeechPhonemes`。`knobs` 逐旋钮给出取值域与默认值，未列出的旋钮该模块不采用（`tifa` 未声明 `knobs`）。
 - `configuration`：变体私有，宿主不读取，解释器据此打开模型：模型文件在包内的相对路径与变体自己的参数（rmvpe 的 `model`；game 的五张图、`timestep` 与语言编号映射；hfa 的 `model`/`config`/`vocab` 与语言编号映射；tifa 的十一处路径与语言编号映射）。
 
-四个声明采用 `inferences/` 布局，`version` 与 `compatVersion` 取值一致，当前均为 `0.1.0.0`。这个值与库版本同源：版本在 `CMakeLists.txt` 的 `project(otter VERSION 0.1.0.0)` 处声明一次，`make-package.py` 从那里读 `manifest.json` 的 `bundleVersion` 并打印本次发布的标签，声明 lint 用同一个值核对四个声明（漂移即报错），所以包声明的版本、批次版本与发布标签是同一个数的三种写法。`--bundle` 可以省略，给了就必须与项目版本相等，写版本 `0.1.0.0` 或写标签 `models-v0.1` 都算相等。发布标签名是该值去掉末尾的零分量得到的形式，因此 0.1.0.0 发布为 `models-v0.1`。
+七个声明采用 `inferences/` 布局，`version` 与 `compatVersion` 取值一致，当前均为 `0.1.0.0`。这个值与库版本同源：版本在 `CMakeLists.txt` 的 `project(synthrt-otter VERSION 0.1.0.0)` 处声明一次，`make-package.py` 从那里读 `manifest.json` 的 `bundleVersion` 并打印本次发布的标签，声明 lint 用同一个值核对七个声明（漂移即报错），所以包声明的版本、批次版本与发布标签是同一个数的三种写法。`--bundle` 可以省略，给了就必须与项目版本相等，写版本 `0.1.0.0` 或写标签 `models-v0.1` 都算相等。发布标签名是该值去掉末尾的零分量得到的形式，因此 0.1.0.0 发布为 `models-v0.1`。
 
-现行发布是标签 `models-v0.1` 下的那一个 release，内含四个包 `otter-game`、`otter-hfa`、`otter-rmvpe`、`otter-tifa`（版本均为 0.1.0.0）与一份列出四者的 `manifest.json`；更早的 `models-v0.1.0.0`、`models-v0.2.0.0`、`models-v0.3.0.0` 均已删除。`game` 包内含 `LICENSE`（1069 B），`hfa` 与 `rmvpe` 不含。
+现行已发布两个 release。标签 `models-v0.4` 内含两个分析整段音频的包 `otter-key`、`otter-tempo`（版本 0.4.0.0）与一份列出两者的 `manifest.json`。标签 `models-v0.1` 内含四个逐段包 `otter-game`、`otter-hfa`、`otter-rmvpe`、`otter-tifa`（版本均为 0.1.0.0）与一份列出四者的 `manifest.json`。更早的 `models-v0.1.0.0`、`models-v0.2.0.0`、`models-v0.3.0.0` 均已删除。
+
+本次发布将把六个包统一到 `0.1.0.0` 后随标签 `models-v0.1` 发出：四个逐段包加上 `otter-key` 与 `otter-tempo` 两个整段分析包，`manifest.json` 列出六者。一次发布只装一个版本，因此 key 与 tempo 从 `0.4.0.0` 降版并入 `0.1.0.0`（取舍已确认），`models-v0.4` 里的那两个包不再单独维护。`ved` 不在本次发布之列。
+
+六个包都带 `LICENSE`。`game` 与 `tempo` 是 MIT，`key` 的权重来自 John Hurliman 的 K10（上游 MIT），`hfa` 与 `rmvpe` 是 Apache-2.0 全文，`tifa` 是 CC BY-NC-SA 4.0 全文。`hfa`、`rmvpe`、`tifa` 另带 `NOTICE`：前两者说明上游对权重本身没有给出条款，Apache-2.0 只覆盖随权重发布的推理代码，`tifa` 说明这份权重只许非商用，再分发或改编须沿用同一许可。
 
 把发布里的包取到本地由 `scripts/fetch-models.cmake` 承担：读 `manifest.json`、按其中记录的 SHA512 校验每个归档、解包到指定目录，**默认只列不拉**（一个 release 有数百 MB）。各 `DOTTER_FETCH_*` 设置与示例见 [README 的 Model packages 一节](../README.md#model-packages)；包内布局、版本与标签规则仍以本文档为准。
 
@@ -59,7 +70,7 @@ python3 scripts/make-package.py --variant tifa \
     --manifest build/packages/manifest.json
 ```
 
-装配的实质操作是复制声明并放入模型，手工装配与之等价：
+装配的实质操作是复制声明并放入模型，手工装配与之等价。装配还会补齐 `desc.json` 里的 `vendor`、`description`、`url` 与包内实际带有的 `license`、`readme`（见上节），手工装配时要自己补上这几项：
 
 ```sh
 cp -r /path/to/declarations/hfa /path/to/otter-hfa
@@ -75,7 +86,7 @@ cp /path/to/1218_hfa_model_new_dict/{ds-zh-pinyin-lite,ds_cmudict-07b,japanese_d
 python3 scripts/check-declarations.py --declarations-only /path/to/declarations
 ```
 
-`errors` 必须为 0。参数给出保存声明的目录时，lint 把它当作一组包，逐个子目录（各自有 `desc.json`）检查，上面一条命令即检查四个声明；目录不在任何含 `CMakeLists.txt` 的树内时加 `--no-project`，版本核对随之降为警告。完整模式检查以下各项：声明引用的文件均存在，`configuration` 中的键均为变体读取的键， `exports` 与 `configuration` 相互一致；这些是包声明中最易出错之处。对 `hfa` 另有一组检查，所读取的均为模型自带的文件：`exports` 中的采样率须与模型 `config.json` 的 `mel_spec_config.sample_rate` 一致，声明的每种语言须有词典，非语音标签须在词表中，静音标签须在 `silent_phonemes` 中。对 `tifa` 同样另有一组检查，读的也是模型自带的文件：`exports` 中的采样率须与导出器写的 `config.json` 的 `samplerate` 一致；声明的每种语言须有自己的 `dictionary<Language>` 键且该文件在包里；`phonemes` 须与 `vocabulary.json` 中带该语言前缀的符号逐一相等（无前缀的共享符号如 `AP` 可以出现在任何语言里）；`silenceLabel` 不得与任何声明的音素重名——TIFA 的词表里没有静音符号，这个标签是它给「没有词的片段」的拼写。
+`errors` 必须为 0。参数给出保存声明的目录时，lint 把它当作一组包，逐个子目录（各自有 `desc.json`）检查，上面一条命令即检查七个声明；目录不在任何含 `CMakeLists.txt` 的树内时加 `--no-project`，版本核对随之降为警告。完整模式检查以下各项：声明引用的文件均存在，`configuration` 中的键均为变体读取的键， `exports` 与 `configuration` 相互一致；这些是包声明中最易出错之处。对 `hfa` 另有一组检查，所读取的均为模型自带的文件：`exports` 中的采样率须与模型 `config.json` 的 `mel_spec_config.sample_rate` 一致，声明的每种语言须有词典，非语音标签须在词表中，静音标签须在 `silent_phonemes` 中。对 `tifa` 同样另有一组检查，读的也是模型自带的文件：`exports` 中的采样率须与导出器写的 `config.json` 的 `samplerate` 一致；声明的每种语言须有自己的 `dictionary<Language>` 键且该文件在包里；`phonemes` 须与 `vocabulary.json` 中带该语言前缀的符号逐一相等（无前缀的共享符号如 `AP` 可以出现在任何语言里）；`silenceLabel` 不得与任何声明的音素重名——TIFA 的词表里没有静音符号，这个标签是它给「没有词的片段」的拼写。
 
 ## 相对路径的基准
 

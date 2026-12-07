@@ -98,7 +98,9 @@ otter (库，链接进宿主)
     ├── Common/1/CommonApiL1.h      AudioSegment、Knob / IntKnob / FlagKnob、ProgressCallback
     ├── F0/1/F0ApiL1.h              org.openvpi.otter.inference.F0 契约面
     ├── Note/1/NoteApiL1.h          org.openvpi.otter.inference.Note 契约面
-    └── Align/1/AlignApiL1.h        org.openvpi.otter.inference.Align 契约面
+    ├── Align/1/AlignApiL1.h        org.openvpi.otter.inference.Align 契约面
+    ├── Tempo/1/TempoApiL1.h        org.openvpi.otter.inference.Tempo 契约面（整段音频的曲速与拍点）
+    └── Key/1/KeyApiL1.h            org.openvpi.otter.inference.Key 契约面（整段音频的调性）
 
 src/util 下的私有静态库（不安装，链接它们的库与插件各自静态链接，A28、A32、A33）
 ├── analysisutil                    库与各插件共用
@@ -601,7 +603,7 @@ TIFA 是第二个将模型自带文件一并打包的变体（A29）：五张图
   }
 ```
 
-四个变体的声明不入库（一个变体一个目录），版本均为 0.1.0.0（`inferences/` 布局， A26）；模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。发布标签 `models-v0.1` 提供前述四个包：一份列出四者的 `manifest.json` 与由该脚本生成的四个 zip。
+七个变体的声明不入库（一个变体一个目录），版本均为 0.1.0.0（`inferences/` 布局， A26）；模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。本次发布由标签 `models-v0.1` 承载，内容是六个包的 zip 与一份列出六者的 `manifest.json`（六包清单与 `ved` 不发的理由以 [Packages.md](Packages.md) 为准）。
 
 ## 7. 插件结构
 
@@ -856,7 +858,7 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 
 ### A25 — 模型包一次发布三份，`manifest.json` 全量重写
 
-> **发布内容已由 A26 与 A31 更新。** 本条所述的 0.1.0.0 包采用旧布局，当前 otter 不再能够载入；A26 之后的 0.2.0.0 包曾由 `models-v0.3.0.0` 提供（历史，该标签已删除），A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`（四个包与一份列出四者的 `manifest.json`）。本条的发布原则（清单全量重写、新版本另开标签）仍然有效。
+> **发布内容已由 A26 与 A31 更新。** 本条所述的 0.1.0.0 包采用旧布局，当前 otter 不再能够载入；A26 之后的 0.2.0.0 包曾由 `models-v0.3.0.0` 提供（历史，该标签已删除），A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`（当前包集合与版本以 [Packages.md](Packages.md) 为准）。本条的发布原则（清单全量重写、新版本另开标签）仍然有效。
 
 **决策**（历史）：发布标签 `models-v0.2.0.0`，内含 `otter-rmvpe-0.1.0.0.zip`、`otter-game-0.1.0.0.zip`、 `otter-hfa-0.1.0.0.zip` 与一份列出三者的 `manifest.json`；前两份与 `models-v0.1.0.0` 中的文件逐字节相同（经 SHA512 核对后重新上传），第三份为新增。`hfa` 的权重取自 [HubertFA v0.0.7](https://github.com/wolfgitpr/HubertFA)（Apache-2.0），包内不附 `LICENSE`，来源与许可在 release notes 中说明。
 
@@ -902,7 +904,7 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 - linter 与加载器对齐，原则是「加载器拒绝的声明，linter 必须拒绝」：补齐变体事实（rmvpe 16000 Hz / 0.01 s、 game 44100 Hz、三个变体均为单声道）、hfa 的 `configuration.languages` 必填、`config.json` 的 `hop_size` 与 `vocab.json` 的三个必需键、`silenceLabel` 必须声明且是词表的类、game 的 `timestep > 0` 与 `scheduleStart ∈ [0, 1]`、整数上界 2^31−1、包 id 与贡献 id 的文法、版本号各段不超过 int，以及写给本包分析器的 `imports[].options` 非空即拒绝；相对路径中的 `\` 按 `/` 解析。版本文法与加载器一致，为 1 至 4 段，不要求四段（已发布的包使用四段，但加载器不作要求）。自测逐条覆盖上述拒绝规则，并断言键表与 `docs/schemas` 一致；三份 exports JSON Schema 为 `sampleRate`、`channelCount` 与整数旋钮补上与读取器一致的上界。 `make-package.py` 改用 linter 的 JSON 读取器与 `MODEL_KEYS`，分块写入，不再因文件名相同而使伴随文件相互覆盖；同一输入两次打包的结果逐字节一致。
 - `AnalysisTask<Input, Result>` 的通用线程与状态逻辑由 `srt::ITask` 统一提供。`otter::AnalysisTaskBase` 只保留载荷身份验证、`AnalysisError::Cancelled` 分类和异常/worker 错误映射；模板负责 typed body、结果转换和 typed callback。`startWorker()` 仍可覆盖以测试建线程失败。三个分析契约与所有提供者共享同一套 claim、callback、等待和 active-only stop 语义。
 - 三个 ONNX 提供者重复的会话外壳（stop / wait 转发、取消翻译、驱动获取与会话创建、模型调用与输出检查、 `readFloats`、路径读取、波形张量、插件守卫）移入私有静态库 `otter_onnx_support`（今为 `onnxutil`，见 A33）；插件的 CMake 目标由函数 `otter_add_interpreter_plugin` 声明，桩插件改名为 `otterstub`（A33 起为测试里的静态插件）。桩实现 Align 契约，使 Align 读取器在不含 dsinfer 的构建中也有测试覆盖。
-- 以上改动不改变当时三个出厂包的声明（历史）：随 `models-v0.3.0.0` 发布的 `otter-rmvpe`、`otter-game`、`otter-hfa` 照常载入，版本保持 0.2.0.0；A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1` 下的四个包。
+- 以上改动不改变当时三个出厂包的声明（历史）：随 `models-v0.3.0.0` 发布的 `otter-rmvpe`、`otter-game`、`otter-hfa` 照常载入，版本保持 0.2.0.0；A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`，包集合以 [Packages.md](Packages.md) 为准。
 
 **依据**：
 - 读取器是库与插件之间的实现细节，此前却随包安装，并作为导出符号出现在共享库中，宿主因此可能依赖一个从未承诺的接口。读取器是无状态的纯函数，每个模块各持一份不会引入重复的进程级状态，因此可以静态链接并完全隐藏，无须维护一个「内部导出」的符号面。wolf 同样不安装 `wolf/Support`。

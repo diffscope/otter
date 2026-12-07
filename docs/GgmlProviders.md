@@ -6,7 +6,7 @@
 
 ## 先看清"外挂"这件事
 
-+ **引擎不是本仓的一部分，也不在模型发布里**：`models-v0.1` 只有四个 ONNX 包（`otter-game`、`otter-hfa`、`otter-rmvpe`、`otter-tifa`）。要用 ggml 变体，必须**单独去引擎自己的 release 下载引擎归档**。
++ **引擎不是本仓的一部分，也不在模型发布里**：`models-v0.1` 只有六个 ONNX 包（`otter-game`、`otter-hfa`、`otter-key`、`otter-rmvpe`、`otter-tempo`、`otter-tifa`）。要用 ggml 变体，必须**单独去引擎自己的 release 下载引擎归档**。
 + **包 = 引擎归档 + 声明**：包里必须有引擎的可执行文件、GGUF 权重、引擎自带的 ggml 运行库（tifa 还要词典树）。声明用 `configuration` 的 `cli`、`model`、`dictionaries` 指到它们。
 + **没有回退**：缺少引擎可执行文件时，创建分析器直接失败——`cannot find the game CLI at <path>` 或 `cannot find the tifa CLI at <path>`——**不会悄悄改用 ONNX 变体**。所以宿主只应在已经装好引擎的环境里提供这两个变体。
 + **引擎归档本身就是一个 OpenUtau 依赖包**：里面有 `oudep.yaml`，其 `entrypoints` 是 `loader: Executable`，`path` 指引擎可执行文件。

@@ -97,7 +97,7 @@ CMake 3.20 或更高版本（配置只需要项目声明的 3.19，下文用到�
 
 只有构建测试时才需要 Boost.Test。
 
-随附的四个 provider 都通过 dsinfer 运行 ONNX 模型。`synthrt-main` 端口始终安装 dsinfer，因此这些 provider 会随库一起构建。可选的 `onnx` feature（`--x-feature=onnx`）加入 `synthrt-main[onnx]`，由它提供 ONNX Runtime。没有这个 feature 时，库与 provider 照样构建，包照样加载，但分析器无法执行，因为 ONNX 驱动不存在。`game-ggml` 与 `tifa-ggml` 两个 provider 在两个方向上都不受此限：它们不需要 dsinfer，也不需要 ONNX Runtime，而是**运行**一个来自引擎自己发布版、而非来自本仓库的引擎可执行文件。这个可执行文件从 game.cpp 的 `.oudep` 或 tifa.cpp 的 `tifa-cli-*.tar.gz` 解包得到，由声明指名（见 [GgmlProviders.md](GgmlProviders.md)）。
+随附的六个 provider 都通过 dsinfer 运行 ONNX 模型。`synthrt-main` 端口始终安装 dsinfer，因此这些 provider 会随库一起构建。可选的 `onnx` feature（`--x-feature=onnx`）加入 `synthrt-main[onnx]`，由它提供 ONNX Runtime。没有这个 feature 时，库与 provider 照样构建，包照样加载，但分析器无法执行，因为 ONNX 驱动不存在。`game-ggml` 与 `tifa-ggml` 两个 provider 在两个方向上都不受此限：它们不需要 dsinfer，也不需要 ONNX Runtime，而是**运行**一个来自引擎自己发布版、而非来自本仓库的引擎可执行文件。这个可执行文件从 game.cpp 的 `.oudep` 或 tifa.cpp 的 `tifa-cli-*.tar.gz` 解包得到，由声明指名（见 [GgmlProviders.md](GgmlProviders.md)）。
 
 ## 构建
 
@@ -145,7 +145,7 @@ cmake -B build/cmake -G Ninja \
 
 ## 模型包
 
-一个包就是一份声明加上它指名的模型文件，以一个归档的形式随模型一起发布，而不是从本仓库发布：发布版 `models-v0.1` 提供 `otter-game`、`otter-hfa`、`otter-rmvpe` 与 `otter-tifa`，版本均为 0.1.0.0，并附有列出这四个包的 `manifest.json`。声明不在本仓库跟踪，组装时从 `--declarations` 给出的目录读取，一个发布版包含什么以 [Packages.md](Packages.md) 为准。另有两个变体运行它们自己发布版中的引擎而不是 ONNX 图，打包的是引擎归档而不是权重，[GgmlProviders.md](GgmlProviders.md) 介绍了它们以及 [examples/packages](examples/packages) 下的声明。
+一个包就是一份声明加上它指名的模型文件，以一个归档的形式随模型一起发布，而不是从本仓库发布。承载它们的发布版是 `models-v0.1`：六个包 `otter-game`、`otter-hfa`、`otter-key`、`otter-rmvpe`、`otter-tempo`、`otter-tifa`，版本均为 0.1.0.0，并附有列出这六个包的 `manifest.json`。声明不在本仓库跟踪，组装时从 `--declarations` 给出的目录读取，一个发布版包含什么以 [Packages.md](Packages.md) 为准——包括第七份声明 `ved`，它的声明与模型都已就绪，但本仓库还没有服务它的解释器，因此本次没有它的包。另有两个变体运行它们自己发布版中的引擎而不是 ONNX 图，打包的是引擎归档而不是权重，[GgmlProviders.md](GgmlProviders.md) 介绍了它们以及 [examples/packages](examples/packages) 下的声明。
 
 `game-ggml` 与 `tifa-ggml` 是另一种包，这一点值得在这里直接说明：它们驱动的是一个**既不属于本仓库、也不属于模型发布版的外部引擎可执行文件**。它们的包由引擎自己发布版中的引擎归档组装而成，也随包发布这个归档：game 来自 [game.cpp v0.1.3](https://github.com/KakaruHayate/game.cpp/releases/tag/v0.1.3) 的 `game_ggml-<platform>-<backend>[-q8].oudep`，tifa 来自 [tifa.cpp v0.1.6](https://github.com/KakaruHayate/tifa.cpp/releases/tag/v0.1.6) 的 `tifa-cli-<platform>-<precision>.tar.gz`，tifa 的 q4 版是另一个发布版中的 `.oudep`，标签为 [`oudep`](https://github.com/KakaruHayate/tifa.cpp/releases/tag/oudep)。包中放着引擎的可执行文件、GGUF 权重与 ggml 运行库，与经由 `cli`、`model` 和 `dictionaries` 指名它们的声明放在一起。它们不会回退到对应的 ONNX 变体：没有引擎归档的安装在创建分析器时就失败，报 `cannot find the game CLI at <path>` 或 `cannot find the tifa CLI at <path>`，所以宿主只在装有引擎的地方提供这两个变体。安装步骤、平台与后端矩阵以及一次运行的代价见 [GgmlProviders.md](GgmlProviders.md)。
 
