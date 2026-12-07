@@ -7,8 +7,6 @@ keeping an expression of their own. A second expression is a second answer, and 
 drift until a package ships a version nobody thinks to question.
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 
@@ -19,6 +17,18 @@ from pathlib import Path
 PROJECT_VERSION = re.compile(
     r'^\s*project\s*\(\s*(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_+-]*)\s+VERSION\s+([0-9][0-9.]*)',
     re.IGNORECASE | re.MULTILINE)
+
+# The whole project() call, whose arguments are read for the fields that describe the project beside
+# its version. The arguments cannot contain a closing parenthesis, which ends the match.
+PROJECT_CALL = re.compile(r"^\s*project\s*\(([^)]*)\)", re.IGNORECASE | re.MULTILINE | re.DOTALL)
+
+# A keyword argument of project() and its value, which is quoted or a single word. The name of the
+# project is the unkeyed first word and is read separately.
+PROJECT_FIELD = re.compile(
+    r"\b(NAME|VERSION|DESCRIPTION|HOMEPAGE_URL)\s+(\"[^\"]*\"|[^\s\")]+)", re.IGNORECASE)
+
+# The name of a project, which is the first word of the call in either of the forms CMake accepts.
+PROJECT_NAME = re.compile(r'\s*("[^"]*"|[A-Za-z_][A-Za-z0-9_+-]*)')
 
 # A bracketed comment. It is removed before the line comments, because its opening line would
 # otherwise be consumed as a line comment and leave its body as code.
@@ -37,6 +47,50 @@ def declare(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def declare_metadata(text: str) -> dict:
+    """Returns the fields a CMake source states for its project.
+
+    The version is the one the other readers of this module take, and the remaining fields are the
+    name, description and homepage of the call. A project may state any of them and the result
+    carries only what the call states, so a caller that needs one field has to say what a missing
+    one means. The version is absent when the call declares none, which is how the callers of
+    :func:`declare` already treat a source without a version.
+    """
+    body = LINE_COMMENT.sub("", BLOCK_COMMENT.sub("", text))
+    match = PROJECT_CALL.search(body)
+    if match is None:
+        return {}
+    arguments = match.group(1)
+    fields = {}
+    name = PROJECT_NAME.match(arguments)
+    if name is not None:
+        fields["name"] = name.group(1).strip('"')
+    for keyword, value in PROJECT_FIELD.findall(arguments):
+        fields[keyword.lower()] = value.strip('"')
+    return fields
+
+
+def find_metadata(start: Path) -> tuple[Path, dict] | None:
+    """Returns the nearest directory at or above \\a start that declares a project, and its fields.
+
+    The walk and the rules for passing over a directory are those of :func:`find`, whose version is
+    the ``version`` of the fields read here, so a tree has one project for both readers.
+    """
+    directory = Path(start)
+    for candidate in [directory, *directory.parents]:
+        manifest = candidate / "CMakeLists.txt"
+        if not manifest.is_file():
+            continue
+        try:
+            text = manifest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        fields = declare_metadata(text)
+        if "version" in fields:
+            return candidate, fields
+    return None
+
+
 def find(start: Path) -> tuple[Path, str] | None:
     """Returns the nearest directory at or above \\a start that declares a project version.
 
@@ -48,21 +102,8 @@ def find(start: Path) -> tuple[Path, str] | None:
     :returns: the directory and the version it declares, or None when no directory at or above
               \\a start declares one.
     """
-    directory = Path(start)
-    for candidate in [directory, *directory.parents]:
-        manifest = candidate / "CMakeLists.txt"
-        if not manifest.is_file():
-            continue
-        try:
-            # A manifest that cannot be decoded is not a reason to fail the whole check: the next
-            # directory above may state the version instead.
-            text = manifest.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        version = declare(text)
-        if version is not None:
-            return candidate, version
-    return None
+    found = find_metadata(start)
+    return (found[0], found[1]["version"]) if found is not None else None
 
 
 def release_tag(version: str) -> str:

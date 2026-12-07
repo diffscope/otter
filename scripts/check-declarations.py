@@ -88,6 +88,8 @@ CATEGORY = "inference"
 F0 = "org.openvpi.otter.inference.F0"
 NOTE = "org.openvpi.otter.inference.Note"
 ALIGN = "org.openvpi.otter.inference.Align"
+TEMPO = "org.openvpi.otter.inference.Tempo"
+KEY = "org.openvpi.otter.inference.Key"
 
 # Configuration keys of each variant that name a file, split into required and optional keys.
 MODEL_KEYS = {
@@ -108,6 +110,13 @@ MODEL_KEYS = {
         # its exports, not from this table, so they are optional here and reached again below.
         "optional": ["dictionaryCmn", "dictionaryYue", "dictionaryJpn", "dictionaryEng"],
     },
+    (ALIGN, "ved"): {
+        # The annotation model reads the audio and the phoneme sequence that an aligner already
+        # placed, and reports where a non-speech sound belongs. Its export is the graph, the
+        # configuration the exporter writes and the vocabulary of its symbols.
+        "required": ["model", "config", "vocabulary"],
+        "optional": [],
+    },
     (NOTE, "game-ggml"): {"required": ["cli", "model"], "optional": []},
     (ALIGN, "tifa-ggml"): {
         "required": ["cli", "model"],
@@ -117,6 +126,8 @@ MODEL_KEYS = {
         # through DIRECTORY_KEYS.
         "optional": ["dictionaries"],
     },
+    (TEMPO, "beatthis"): {"required": ["model"], "optional": []},
+    (KEY, "k10"): {"required": ["model"], "optional": []},
 }
 
 # The configuration keys of a variant whose value is a directory rather than a file. The engine
@@ -136,6 +147,12 @@ TIFA_DICTIONARIES = {
     "eng": "dictionaryEng",
 }
 
+# The Align variants that distinguish languages, and therefore locate the dictionary of each of them
+# through configuration.languages. A variant that does not distinguish languages has no such map:
+# ved annotates the non-speech sounds of a sequence that is already aligned, and the Align exports
+# let a module that aligns no language of its own declare no languages at all.
+LANGUAGE_AGNOSTIC_ALIGN = {"ved"}
+
 # All keys a variant's configuration may contain. The provider rejects any other key at load, so
 # the lint rejects it as well.
 CONFIGURATION_KEYS = {
@@ -151,8 +168,14 @@ CONFIGURATION_KEYS = {
         "spectrogram", "model", "prepare", "score", "select", "config", "vocabulary",
         "dictionaryCmn", "dictionaryYue", "dictionaryJpn", "dictionaryEng", "languages",
     },
+    (ALIGN, "ved"): {"model", "config", "vocabulary"},
     (NOTE, "game-ggml"): {"cli", "model", "languages", "timestep"},
     (ALIGN, "tifa-ggml"): {"cli", "model", "dictionaries", "languages"},
+    (TEMPO, "beatthis"): {
+        "model", "frames", "border", "samples", "hop", "reflectPad", "fps", "maxpoolWidth",
+        "minLogit", "dedupWidth",
+    },
+    (KEY, "k10"): {"model", "labels", "hop"},
 }
 
 # Export values fixed by each variant's model. The interpreter rejects a declaration that
@@ -170,8 +193,15 @@ VARIANT_FACTS = {
     # this lint cannot read, and their providers drive an external tool that reads the file
     # itself. The exports therefore state the audio format from the model's own documentation, and
     # the host owns the promise.
+    # No fixed facts for ved either: the variant is declared before an interpreter of this
+    # repository serves it, so nothing here states the rate its model runs at and the exports carry
+    # that promise.
+    (ALIGN, "ved"): {},
     (NOTE, "game-ggml"): {},
-    (ALIGN, "tifa-ggml"): {},
+    (ALIGN, "tifa-ggml"): {},    # Both analysis variants run their graph at 22.05 kHz and feed it one channel. The channel
+    # rule needs no entry here: it is checked below for every variant.
+    (TEMPO, "beatthis"): {"sampleRate": 22050},
+    (KEY, "k10"): {"sampleRate": 22050},
 }
 
 # The largest value the readers accept for an integer that they narrow to int.
@@ -216,18 +246,30 @@ EXPORTS_KEYS = {
         "knobs": {"nonSpeechThreshold": "knob", "nonSpeechMinDuration": "knob",
                   "gapFill": "knob"},
     },
+    TEMPO: {
+        "required": {"sampleRate"},
+        "optional": {"channelCount", "maxSegmentDuration"},
+        "knobs": {},
+    },
+    KEY: {
+        "required": {"sampleRate"},
+        "optional": {"channelCount", "maxSegmentDuration", "alternatives"},
+        "knobs": {},
+    },
 }
 
 KNOWN_INTERFACES = {
     F0,
     NOTE,
     ALIGN,
+    TEMPO,
+    KEY,
     # Reserved. A declaration of a reserved interface is reported as unimplemented rather than as
     # an unknown contract.
     "org.openvpi.otter.inference.Transcribe",
 }
 
-IMPLEMENTED_INTERFACES = {F0, NOTE, ALIGN}
+IMPLEMENTED_INTERFACES = {F0, NOTE, ALIGN, TEMPO, KEY}
 
 
 class Report:
@@ -395,7 +437,7 @@ def check_exports(where: str, interface: str, exports, report: Report) -> dict:
     for key in exports:
         if key not in keys["required"] | keys["optional"]:
             report.error(where, f"{key} is not an exports key of {interface}")
-    for key in ("sampleRate", "channelCount"):
+    for key in ("sampleRate", "channelCount", "alternatives"):
         value = exports.get(key)
         if value is not None and not positive_int(value):
             report.error(where, f"{key} must be a positive integer no larger than {INT_MAX}")
@@ -576,7 +618,8 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
             report.error(where, f"{key} refers to an empty file: {value}")
 
     numbering = configuration.get("languages")
-    if interface == ALIGN and not (isinstance(numbering, dict) and numbering):
+    if interface == ALIGN and variant not in LANGUAGE_AGNOSTIC_ALIGN \
+            and not (isinstance(numbering, dict) and numbering):
         # The aligner locates the dictionary of each language through this map, so a
         # configuration without the map cannot align any language.
         report.error(where, f"the {variant} configuration requires a non-empty languages object "
@@ -652,6 +695,11 @@ def check_align_declaration(where: str, path: Path, variant: str, exports: dict,
         # The engine's vocabulary and G2P configuration live inside the GGUF file, which this lint
         # cannot read. The interpreter checks the declared phonemes against the model when an
         # analyzer is created.
+        return
+    if variant == "ved":
+        # No interpreter of this repository serves the annotation variant yet, so nothing here reads
+        # the export this declaration names: how its symbols relate to the declared labels is
+        # checked by the variant when it arrives.
         return
     check_hfa_align_declaration(where, path, exports, configuration, numbering, report)
 

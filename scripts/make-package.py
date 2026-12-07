@@ -3,8 +3,9 @@
 
 A declaration is not tracked in this repository: it travels with the release that ships the package,
 and assembly reads it from a local directory that holds one subdirectory per variant. The model files
-it names are not tracked either. Producing the archive that a host installs takes four steps: copying
-the declaration, placing the model files at the paths the declaration specifies, running the
+it names are not tracked either. Producing the archive that a host installs takes five steps: copying
+the declaration, placing the model files at the paths the declaration specifies, completing the
+manifest with the fields that describe the project and the documents the package carries, running the
 declaration lint on the result, and recording the output. The script performs these steps so that
 every package is assembled identically.
 
@@ -18,9 +19,10 @@ string, which orders them the same way on every platform, and their timestamps a
 are fixed, so the same inputs order the entries identically and produce the same SHA512 wherever the
 archive is assembled. The entries are deflated at the level zlib applies by default, because the
 level of an entry written through a ZipInfo object is that default, so the bytes are also identical
-only as long as the platform's zlib is the same. The declarations are copied as they are, so their
-bytes, line endings included, are part of that hash: whoever prepares them fixes them to one line
-ending, or two hosts produce two archives. Each model file is looked up under ``--models`` first at
+only as long as the platform's zlib is the same. The declarations are copied as they are, except the
+manifest of the package, which is completed as described below, so the bytes of what is copied, line
+endings included, are part of that hash: whoever prepares them fixes them to one line ending, or two
+hosts produce two archives. Each model file is looked up under ``--models`` first at
 its path inside the package and then by file name, so an unmodified download directory is a valid
 argument. A file name shared by two files of the package is rejected instead of being resolved to
 one of them.
@@ -189,12 +191,126 @@ def find_model(models: Path, inside: Path, names: dict) -> Path | None:
     return candidate if candidate.is_file() or candidate.is_dir() else None
 
 
+def project_metadata(start: Path = REPOSITORY) -> dict:
+    """Returns the fields the project states for itself, which every package publishes.
+
+    A package states its id, its version and its contributions, and the fields that describe who
+    publishes it and where it comes from are the same for all of them: they describe the project,
+    not the variant. Reading them from the project() call keeps them in one place instead of
+    repeating the same three strings in every declaration, where one of them would eventually say
+    something the others do not.
+    """
+    found = projectversion.find_metadata(start)
+    if found is None:
+        raise SystemExit(f"no CMakeLists.txt declares a project version at or above {start}")
+    return found[1]
+
+
+# The fields of the manifest that describe the publisher rather than the package, in the order the
+# specification lists them. A declaration that states another value contradicts the project that
+# assembles it, so the contradiction is reported instead of being overwritten.
+PUBLISHER_FIELDS = ("vendor", "url")
+
+# The order of the manifest fields of desc.json. A package is assembled in that order whatever order
+# the declaration happens to state them in, so two declarations that differ only in the order of their
+# keys produce the same manifest bytes.
+MANIFEST_ORDER = ("$version", "id", "version", "compatVersion", "runtimeLevel", "name", "vars",
+                  "vendor", "description", "readme", "license", "url", "contributions",
+                  "dependencies")
+
+# The documents a package may carry, and the field that points at each of them. The value of a path
+# field is resolved against the directory of the declaration, which here is the root of the package,
+# so the value is the file name. Only a document the package actually carries is named: a path that
+# names nothing is a defect of the manifest rather than a gap in it, and whether a package carries a
+# licence depends on the model it ships.
+PACKAGE_DOCUMENTS = (("license", ("LICENSE", "LICENSE.md", "LICENSE.txt")),
+                     ("readme", ("README", "README.md", "README.txt")))
+
+
+def shipped_documents(directory: Path) -> dict:
+    """Returns the path fields a package satisfies by carrying the document they name.
+
+    :returns: a mapping of field name to file name, for each of the documents the package carries.
+    """
+    realized = {}
+    for field, names in PACKAGE_DOCUMENTS:
+        for name in names:
+            if (directory / name).is_file():
+                realized[field] = name
+                break
+    return realized
+
+
+def complete_metadata(directory: Path, desc: dict, project: dict) -> dict:
+    """Returns the manifest to ship, which states the fields the project and the package settle.
+
+    The fields this adds are the ones a declaration cannot state without repeating the project: the
+    publisher and the website, the description when the declaration offers none, and the licence and
+    readme the package carries. A declaration that states another publisher or another website is
+    refused rather than quietly overwritten, because the shipped manifest has to be the one the
+    project describes. A description is the package's own text when the declaration states one, so
+    the description of the project only fills in a declaration that states none.
+
+    :param directory: the assembled package directory, whose documents settle the path fields.
+    :param desc: the declaration as read.
+    :param project: the fields of the project() call.
+    """
+    derived = {}
+    prefix, separator, _ = desc.get("id", "").partition("/")
+    if separator:
+        derived["vendor"] = prefix
+    if project.get("homepage_url"):
+        derived["url"] = project["homepage_url"]
+    for field in PUBLISHER_FIELDS:
+        stated = desc.get(field)
+        if stated is not None and field in derived and stated != derived[field]:
+            raise SystemExit(f"{directory / 'desc.json'}: states {field} {stated!r} while the "
+                             f"project it is assembled from states {derived[field]!r}")
+    if desc.get("description") is None and project.get("description"):
+        derived["description"] = project["description"]
+    for field, names in PACKAGE_DOCUMENTS:
+        stated = desc.get(field)
+        if isinstance(stated, str):
+            # A declaration that names a document is checked against what the package carries, and
+            # keeps the path it states, which may be a directory below the root.
+            if not (directory / stated.replace("\\", "/")).is_file():
+                raise SystemExit(f"{directory / 'desc.json'}: states {field} {stated!r}, which the "
+                                 f"assembled package does not carry")
+            continue
+        for name in names:
+            if (directory / name).is_file():
+                derived[field] = name
+                break
+    merged = dict(desc)
+    merged.update(derived)
+    return {key: merged[key] for key in MANIFEST_ORDER if key in merged} | {
+        key: value for key, value in merged.items() if key not in MANIFEST_ORDER}
+
+
+def write_manifest(directory: Path, desc: dict) -> None:
+    """Writes the manifest of an assembled package, when what it states differs from the file.
+
+    The declaration is copied before the models are placed, so the copy states the declaration of
+    the package and this replaces it with the manifest the package ships. The bytes are written with
+    LF line endings, which the lint requires: the package is hashed, and a carriage return would
+    publish whichever line ending the machine that assembled it happens to save.
+    """
+    text = json.dumps(desc, indent=4, ensure_ascii=False) + "\n"
+    path = directory / "desc.json"
+    if path.read_text(encoding="utf-8") != text:
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def assemble(declarations: Path, variant: str, models: Path, output: Path,
-             license_file: Path | None) -> tuple[Path, str, str, dict, list[Path]]:
+             license_file: Path | None,
+             project: dict | None = None) -> tuple[Path, str, str, dict, list[Path]]:
     """Copies the declaration and the files it needs into a package directory.
 
+    :param project: the fields of the project() call, which settle the metadata the declaration
+                    does not state. None settles none of them, which is what a tree with no project
+                    above the declarations has.
     :returns: the package directory, the package id, the package version, the package manifest as
-              read, and every packaged model file, as paths inside the package.
+              it ships, and every packaged model file, as paths inside the package.
     """
     # Resolved, because the declaration reader resolves the paths a declaration names: a relative
     # --declarations would otherwise compare resolved paths against an unresolved source.
@@ -258,6 +374,10 @@ def assemble(declarations: Path, variant: str, models: Path, output: Path,
 
     if license_file is not None:
         shutil.copy2(license_file, directory / "LICENSE")
+    # The manifest is written last, because it states the documents the package carries and the
+    # licence above is one of them.
+    desc = complete_metadata(directory, desc, project or {})
+    write_manifest(directory, desc)
     return directory, identifier, version, desc, shipped
 
 
@@ -412,7 +532,8 @@ def main() -> int:
 
     args.output.mkdir(parents=True, exist_ok=True)
     directory, identifier, version, desc, shipped = assemble(
-        args.declarations, args.variant, args.models, args.output, args.license_file)
+        args.declarations, args.variant, args.models, args.output, args.license_file,
+        project_metadata())
     lint(directory)
     target = archive(directory, version, args.output)
 

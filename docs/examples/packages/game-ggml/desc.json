@@ -4,6 +4,9 @@
     "version": "0.1.0.0",
     "compatVersion": "0.1.0.0",
     "runtimeLevel": 1,
+    "vendor": "otter",
+    "description": "Orchestratable Transcription, Timing and Expression Runtime",
+    "url": "https://github.com/diffscope/otter",
     "contributions": {
         "inference": [
             {
