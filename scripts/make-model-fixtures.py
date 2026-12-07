@@ -36,6 +36,35 @@ from onnx.reference import ReferenceEvaluator
 RMVPE_RATE = 16000
 RMVPE_HOP = 160
 
+# The beat tracker runs at 22.05 kHz with a hop of 441 samples, which is one frame every 20 ms, in
+# chunks of 1500 frames. The fixture's downbeat head marks every fourth beat.
+TEMPO_RATE = 22050
+TEMPO_HOP = 441
+TEMPO_FRAMES = 1500
+TEMPO_BORDER = 6
+TEMPO_SAMPLES = TEMPO_FRAMES * TEMPO_HOP
+TEMPO_REFLECT_PAD = 512
+TEMPO_FPS = 50.0
+TEMPO_DOWNBEAT_PERIOD = 200
+
+# The key model runs at 22.05 kHz and reports one logit per key class. The fixture's class order is
+# the order of KEY_LABELS: the chromatic order of the tonics, with major before minor. Its graph
+# reads the log of the magnitude constant-Q transform that the export's front end computes, through
+# the eight octaves of twenty-four bins that the export keeps, one column per KEY_HOP samples.
+KEY_RATE = 22050
+KEY_HOP = 4096
+# The hop of the second key fixture, four times the first: four seconds of audio, the shortest span
+# that the variant accepts, yield six frames with it, fewer than three pooling layers need.
+KEY_COARSE_HOP = 16384
+KEY_FEATURE_ROWS = 192
+KEY_CLASSES = 24
+KEY_LABELS = [
+    f"{tonic}/{mode}"
+    for tonic in ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+    for mode in ("major", "minor")
+]
+KEY_BIAS = [2.0, 1.0, 0.5] + [-2.0 - 0.01 * i for i in range(KEY_CLASSES - 3)]
+
 # The note model's config declares 44.1 kHz and a 10 ms frame.
 NOTE_RATE = 44100
 NOTE_TIMESTEP = 0.01
@@ -1565,6 +1594,93 @@ def write_package(root: Path, identifier: str, contributions: dict) -> None:
         )
 
 
+def build_tempo(path: Path) -> None:
+    """audio [1, samples] -> beat_logits [1, frames] float, downbeat_logits [1, frames] float.
+
+    A frame holds 1.0 where the audio has a magnitude above 0.55 anywhere in the hop it covers, and
+    -1.0 otherwise, so a click track produces one peak per click and the provider's tempo is the
+    click rate. The downbeat head keeps every fourth of those peaks, so the snapping of downbeats
+    onto beats is observable and does not depend on where the clicks fall in the frame grid.
+    """
+    audio = helper.make_tensor_value_info("audio", TensorProto.FLOAT, [1, "samples"])
+    beat_logits = helper.make_tensor_value_info("beat_logits", TensorProto.FLOAT, [1, "frames"])
+    downbeat_logits = helper.make_tensor_value_info(
+        "downbeat_logits", TensorProto.FLOAT, [1, "frames"])
+
+    nodes = [
+        # frames = samples // hop, computed from the shape of the input so that a provider passing
+        # the wrong buffer length produces an observably wrong frame count.
+        helper.make_node("Shape", ["audio"], ["shape"]),
+        _const("one", np.array([1], dtype=np.int64)),
+        _const("two", np.array([2], dtype=np.int64)),
+        helper.make_node("Slice", ["shape", "one", "two"], ["samples"]),
+        _const("hop", np.array([TEMPO_HOP], dtype=np.int64)),
+        helper.make_node("Div", ["samples", "hop"], ["frames"]),
+        _const("axis0", np.array([0], dtype=np.int64)),
+        _const("zero", np.array([0], dtype=np.int64)),
+        helper.make_node("Squeeze", ["zero", "axis0"], ["zero_s"]),
+        # Reshape the span into one window per frame and take the largest magnitude of each.
+        helper.make_node("Concat", ["frames", "hop"], ["window"], axis=0),
+        helper.make_node("Reshape", ["audio", "window"], ["windows"]),
+        helper.make_node("Abs", ["windows"], ["magnitudes"]),
+        helper.make_node("ReduceMax", ["magnitudes"], ["peak"], axes=[1], keepdims=0),
+        _const("threshold", np.array(0.55, dtype=np.float32)),
+        helper.make_node("Greater", ["peak", "threshold"], ["hit"]),
+        helper.make_node("Cast", ["hit"], ["hit_f"], to=TensorProto.FLOAT),
+        # 1.0 for a frame that holds a click, -1.0 for one that does not.
+        _const("two_f", np.array(2.0, dtype=np.float32)),
+        _const("one_f", np.array(1.0, dtype=np.float32)),
+        helper.make_node("Mul", ["hit_f", "two_f"], ["scaled"]),
+        helper.make_node("Sub", ["scaled", "one_f"], ["curve"]),
+        # The downbeat head keeps every fourth click, counted over the peaks rather than over the
+        # frames, so that the head marks the same beats whatever the frame phase of the clicks is.
+        helper.make_node("CumSum", ["hit_f", "zero_s"], ["hit_count"]),
+        helper.make_node("Cast", ["hit_count"], ["hit_count_i"], to=TensorProto.INT64),
+        _const("four", np.array([4], dtype=np.int64)),
+        helper.make_node("Mod", ["hit_count_i", "four"], ["click_phase"]),
+        helper.make_node("Equal", ["click_phase", "zero"], ["is_fourth"]),
+        helper.make_node("Cast", ["is_fourth"], ["is_fourth_f"], to=TensorProto.FLOAT),
+        helper.make_node("Mul", ["curve", "is_fourth_f"], ["downbeat_curve"]),
+        # [frames] -> [1, frames], the shapes the provider reads.
+        _const("unsqueeze_axis", np.array([0], dtype=np.int64)),
+        helper.make_node("Unsqueeze", ["curve", "unsqueeze_axis"], ["beat_logits"]),
+        helper.make_node("Unsqueeze", ["downbeat_curve", "unsqueeze_axis"], ["downbeat_logits"]),
+    ]
+    _save(helper.make_graph(nodes, "tempo", [audio], [beat_logits, downbeat_logits]), path)
+
+def build_key(path: Path) -> None:
+    """features [1, 1, 192, frames] -> logits [1, classes] float.
+
+    The level weights each row by its position before the mean, so it reads where in the buffer a
+    feature sits and not only which features the buffer holds: the same values laid out column
+    first reach another level. The logits scale the class table by that level, which keeps the
+    class order the table states and carries the level into the decision, so a provider that laid
+    the buffer out the wrong way reports another confidence and a provider that fed the wrong
+    tensor shape fails.
+
+    Adding the same level to every class would leave the confidences unchanged, since a softmax
+    ignores a shift common to all of its arguments, so the level enters through the table itself.
+    """
+    features = helper.make_tensor_value_info("features", TensorProto.FLOAT,
+                                             [1, 1, KEY_FEATURE_ROWS, "frames"])
+    logits = helper.make_tensor_value_info("logits", TensorProto.FLOAT, [1, KEY_CLASSES])
+
+    # The gain of a row rises with its index, over all the rows the graph declares.
+    gain = (1.0 + np.arange(KEY_FEATURE_ROWS, dtype=np.float64) / KEY_FEATURE_ROWS).astype(
+        np.float32)
+    nodes = [
+        _const("row_gain", gain.reshape(1, 1, KEY_FEATURE_ROWS, 1)),
+        helper.make_node("Mul", ["features", "row_gain"], ["weighted"]),
+        # Every axis, so that the level is one number whichever span the provider supplies.
+        helper.make_node("ReduceMean", ["weighted"], ["level"], axes=[1, 2, 3], keepdims=0),
+        # The bias orders the classes: the first three are close and the rest trail. Scaling it by
+        # the level keeps that order -- the level is not negative -- and moves the confidences.
+        _const("bias", np.array(KEY_BIAS, dtype=np.float32).reshape(1, KEY_CLASSES)),
+        helper.make_node("Mul", ["level", "bias"], ["scaled"]),
+        helper.make_node("Add", ["scaled", "bias"], ["logits"]),
+    ]
+    _save(helper.make_graph(nodes, "key", [features], [logits]), path)
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1608,6 +1724,71 @@ def main() -> int:
             }
         },
     )
+
+    tempo = output / "fixture-tempo"
+    build_tempo(tempo / "inferences" / "tempo" / "tempo.onnx")
+    write_package(
+        tempo,
+        "otter/fixture-tempo",
+        {
+            "tempo": {
+                "interface": "org.openvpi.otter.inference.Tempo",
+                "level": 1,
+                "variant": "beatthis",
+                "name": "Fixture Tempo",
+                "exports": {
+                    "sampleRate": TEMPO_RATE,
+                    "channelCount": 1,
+                },
+                # The block that only the beatthis variant reads: its model and the frame and
+                # sample counts of the export.
+                "configuration": {
+                    "model": "./tempo.onnx",
+                    "frames": TEMPO_FRAMES,
+                    "border": TEMPO_BORDER,
+                    "samples": TEMPO_SAMPLES,
+                    "hop": TEMPO_HOP,
+                    "reflectPad": TEMPO_REFLECT_PAD,
+                    "fps": TEMPO_FPS,
+                    "maxpoolWidth": 7,
+                    "minLogit": 0.0,
+                    "dedupWidth": 1,
+                },
+            }
+        },
+    )
+
+    def key_declaration(hop: int) -> dict:
+        return {
+            "interface": "org.openvpi.otter.inference.Key",
+            "level": 1,
+            "variant": "k10",
+            "name": "Fixture Key",
+            "exports": {
+                "sampleRate": KEY_RATE,
+                "channelCount": 1,
+            },
+            # The block that only the k10 variant reads: its model, the hop of the transform its
+            # front end takes audio through, and the meaning of its output classes. The rest of the
+            # transform is the default layout of analysisutil's constant-Q transform.
+            "configuration": {
+                "model": "./key.onnx",
+                "hop": hop,
+                "labels": KEY_LABELS,
+            },
+        }
+
+    key = output / "fixture-key"
+    build_key(key / "inferences" / "key" / "key.onnx")
+    write_package(key, "otter/fixture-key", {"key": key_declaration(KEY_HOP)})
+
+    # The same graph declared with a hop four times as coarse: the shortest span that the variant
+    # accepts yields six frames, fewer than its three pooling layers halve to one, so the provider
+    # has to refuse the span rather than let the graph clamp the frame axis and report logits that
+    # carry no key.
+    coarse = output / "fixture-key-coarse"
+    build_key(coarse / "inferences" / "key" / "key.onnx")
+    write_package(coarse, "otter/fixture-key-coarse", {"key": key_declaration(KEY_COARSE_HOP)})
 
     note = output / "fixture-note"
     models = note / "inferences" / "note"
