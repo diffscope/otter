@@ -198,7 +198,8 @@ VARIANT_FACTS = {
     # that promise.
     (ALIGN, "ved"): {},
     (NOTE, "game-ggml"): {},
-    (ALIGN, "tifa-ggml"): {},    # Both analysis variants run their graph at 22.05 kHz and feed it one channel. The channel
+    (ALIGN, "tifa-ggml"): {},
+    # Both analysis variants run their graph at 22.05 kHz and feed it one channel. The channel
     # rule needs no entry here: it is checked below for every variant.
     (TEMPO, "beatthis"): {"sampleRate": 22050},
     (KEY, "k10"): {"sampleRate": 22050},
