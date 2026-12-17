@@ -111,7 +111,44 @@ if(OTTER_EXPECT_PLUGINS)
     endif()
 endif()
 
-# The CMake package, and the version it advertises.
+# The CMake package, and the versions it accepts. The installed version file is run instead of
+# read: a textual assertion measures CMake's template rather than what a host asks the package.
+# A host built against one version must not load another, because otter promises no ABI stability
+# before 1.0.
+if(CMAKE_CURRENT_BINARY_DIR)
+    set(_otter_probe_dir "${CMAKE_CURRENT_BINARY_DIR}")
+else()
+    set(_otter_probe_dir "${CMAKE_CURRENT_LIST_DIR}")
+endif()
+set(_otter_probe_files "")
+function(_otter_version_file_behaviour _version_file _requested _out_compatible _out_exact)
+    set(_probe "${_otter_probe_dir}/otter-version-probe-${_requested}.cmake")
+    file(WRITE "${_probe}"
+        "set(PACKAGE_FIND_VERSION \"${_requested}\")\n"
+        "include(\"${_version_file}\")\n"
+        "message(STATUS \"otter-version-probe COMPATIBLE=\${PACKAGE_VERSION_COMPATIBLE} EXACT=\${PACKAGE_VERSION_EXACT}\")\n"
+    )
+    list(APPEND _otter_probe_files "${_probe}")
+    set(_otter_probe_files "${_otter_probe_files}" PARENT_SCOPE)
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -P "${_probe}"
+        RESULT_VARIABLE _result
+        OUTPUT_VARIABLE _output
+        ERROR_VARIABLE _error
+    )
+    if(_output MATCHES "COMPATIBLE=([A-Za-z]*) EXACT=([A-Za-z]*)")
+        set(${_out_compatible} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+        set(${_out_exact} "${CMAKE_MATCH_2}" PARENT_SCOPE)
+    else()
+        # No verdict is a problem of this check, not of the installed tree, and it must not be
+        # reported as a passing version policy.
+        message(FATAL_ERROR
+            "the version probe of ${_version_file} (requested ${_requested}) printed no verdict "
+            "(exit ${_result}); the installed package's version policy is therefore not covered:\n"
+            "${_output}${_error}")
+    endif()
+endfunction()
+
 set(_configs "")
 foreach(_installed_path IN LISTS _installed)
     if(_installed_path MATCHES "synthrt-otter-config\\.cmake$")
@@ -124,6 +161,34 @@ foreach(_installed_path IN LISTS _installed)
                  "the installed CMake package does not advertise version ${OTTER_VERSION}: "
                  "${_installed_path}")
         endif()
+
+        _otter_version_file_behaviour("${OTTER_TEST_PREFIX}/${_installed_path}"
+                                      "${OTTER_VERSION}" _compatible _exact)
+        if(NOT _compatible STREQUAL "TRUE" OR NOT _exact STREQUAL "TRUE")
+            list(APPEND _problems
+                 "the installed CMake package does not accept the exact version ${OTTER_VERSION} "
+                 "(compatible=${_compatible}, exact=${_exact}): ${_installed_path}")
+        endif()
+
+        # A request that differs in the last component: ExactVersion compares three components and
+        # would accept it, so this probe covers the component the template compares.
+        _otter_version_file_behaviour("${OTTER_TEST_PREFIX}/${_installed_path}"
+                                      "${OTTER_VERSION}.1" _compatible _exact)
+        if(_compatible STREQUAL "TRUE")
+            list(APPEND _problems
+                 "the installed CMake package accepts version ${OTTER_VERSION}.1, which differs "
+                 "from the version it was built from: ${_installed_path}")
+        endif()
+
+        # An older request: the default AnyNewerVersion strategy accepts every older version, so
+        # this probe covers the downgrade a host must not take.
+        _otter_version_file_behaviour("${OTTER_TEST_PREFIX}/${_installed_path}"
+                                      "0.0.0" _compatible _exact)
+        if(_compatible STREQUAL "TRUE")
+            list(APPEND _problems
+                 "the installed CMake package accepts the older version 0.0.0 although otter "
+                 "promises no ABI stability before 1.0: ${_installed_path}")
+        endif()
     endif()
 endforeach()
 if(NOT _configs)
@@ -134,6 +199,10 @@ if(_problems)
     string(REPLACE ";" "\n  " _problems_text "${_problems}")
     message(FATAL_ERROR "the installed tree is not the surface a host expects:\n  ${_problems_text}")
 endif()
+
+foreach(_probe_file IN LISTS _otter_probe_files)
+    file(REMOVE "${_probe_file}")
+endforeach()
 
 list(LENGTH _installed _installed_count)
 message(STATUS "the installed tree holds ${_installed_count} files, and they are the expected "
