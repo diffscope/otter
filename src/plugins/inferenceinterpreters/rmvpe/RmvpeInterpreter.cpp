@@ -1,5 +1,6 @@
 #include "RmvpeInterpreter.h"
 
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
