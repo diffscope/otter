@@ -212,5 +212,9 @@ endif()
 foreach(_test IN LISTS _otter_plugin_tests)
     if(TARGET ${_test})
         set_tests_properties(${_test} PROPERTIES ENVIRONMENT_MODIFICATION "${_otter_test_env}")
+    elseif(TEST ${_test})
+        # The real-model registrations share their target's test name prefix but have no target
+        # of their own, so they need the same runtime path as the target they invoke.
+        set_tests_properties(${_test} PROPERTIES ENVIRONMENT_MODIFICATION "${_otter_test_env}")
     endif()
 endforeach()
