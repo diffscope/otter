@@ -1,6 +1,46 @@
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
 #include <system_error>
+#include <thread>
+
 #define BOOST_TEST_MAIN
+#define BOOST_TEST_NO_MAIN
 #include "InterpreterTestSupport.h"
+
+namespace {
+
+    std::string g_testExecutable;
+
+    // The test executable itself stands in for an engine that stalls before announcing readiness,
+    // under the marker variable that HangingEngine sets.
+    int hangBeforeReady() {
+        const char *marker = std::getenv("OTTER_FAKE_CLI_HANG");
+        if (marker == nullptr || *marker == '\0') {
+            return 1;
+        }
+        if (std::FILE *file = std::fopen(marker, "wb")) {
+            std::fclose(file);
+        }
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
+
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "serve") == 0) {
+        return hangBeforeReady();
+    }
+    std::error_code error;
+    const auto self = std::filesystem::absolute(argv[0], error);
+    g_testExecutable = (error ? std::filesystem::path(argv[0]) : self).generic_string();
+    return boost::unit_test::unit_test_main(&init_unit_test, argc, argv);
+}
 
 BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_ReportsWhatTheDeclarationExports) {
     Host host;
@@ -177,4 +217,45 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_StopKillsAnEngineThatDoesNotAnswer
     auto second = analyzer->start(again);
     BOOST_REQUIRE_MESSAGE(static_cast<bool>(second), why(second));
     BOOST_CHECK_EQUAL(second.take()->notes.size(), 1u);
+}
+
+// A stop that arrives while the engine is still announcing readiness ends the execution as
+// canceled, not as a failed model load. The test executable answers the serve command itself:
+// under the HangingEngine marker it creates the marker before writing anything, so the stop is
+// issued while the provider waits for the readiness line.
+BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_StopBeforeReadyIsCancelled) {
+    Host host;
+    host.write(g_testExecutable);
+    auto analyzer = host.open();
+
+    auto input = std::make_shared<NoteApi::StartInput>();
+    input->audio = tone(1.0);
+
+    std::mutex mutex;
+    std::condition_variable done;
+    bool finished = false;
+    bool succeeded = true;
+    std::error_code code;
+    {
+        const otter::test::HangingEngine hanging(host.root / "hanging");
+        auto started = analyzer->startAsync(
+            input, [&](srt::Expected<std::unique_ptr<NoteApi::Result>> result) {
+                std::lock_guard guard(mutex);
+                succeeded = static_cast<bool>(result);
+                if (!result) {
+                    code = result.error().code();
+                }
+                finished = true;
+                done.notify_all();
+            });
+        BOOST_REQUIRE_MESSAGE(static_cast<bool>(started), why(started));
+        BOOST_REQUIRE(hanging.waitUntilHanging(std::chrono::seconds(10)));
+
+        BOOST_CHECK(analyzer->stop());
+        std::unique_lock guard(mutex);
+        BOOST_REQUIRE(done.wait_for(guard, std::chrono::seconds(10), [&] { return finished; }));
+    }
+    BOOST_CHECK(!succeeded);
+    BOOST_CHECK(code == otter::AnalysisError::Cancelled);
+    BOOST_CHECK(analyzer->waitForFinished());
 }

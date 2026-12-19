@@ -1,6 +1,165 @@
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <system_error>
+
 #define BOOST_TEST_MAIN
+#define BOOST_TEST_NO_MAIN
 #include "InterpreterTestSupport.h"
+
+namespace {
+
+    std::string g_testExecutable;
+
+    // The test executable itself stands in for the alignment tool, writing the content of the
+    // package's model file as the TextGrid. A test can therefore choose the exact TextGrid the
+    // provider reads without touching the shared fake CLI.
+    int alignForTest(int argc, char **argv) {
+        std::filesystem::path model;
+        std::filesystem::path output;
+        for (int i = 2; i < argc; ++i) {
+            if (std::strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
+                model = argv[++i];
+            } else if (std::strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+                output = argv[++i];
+            }
+        }
+        if (model.empty() || output.empty()) {
+            return 2;
+        }
+        std::ifstream in(model, std::ios::binary);
+        std::ofstream out(output / "span.TextGrid", std::ios::binary);
+        if (!in || !out) {
+            return 1;
+        }
+        out << in.rdbuf();
+        return out ? 0 : 1;
+    }
+
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && std::strcmp(argv[1], "align") == 0) {
+        return alignForTest(argc, argv);
+    }
+    std::error_code error;
+    const auto self = std::filesystem::absolute(argv[0], error);
+    g_testExecutable = (error ? std::filesystem::path(argv[0]) : self).generic_string();
+    return boost::unit_test::unit_test_main(&init_unit_test, argc, argv);
+}
+
+namespace {
+
+    std::string textGrid(const std::string &textsXmin, const std::string &textsXmax,
+                         const std::string &phonesXmin, const std::string &phonesXmax) {
+        std::string result = "File type = \"ooTextFile\"\n"
+                             "Object class = \"TextGrid\"\n"
+                             "\n"
+                             "xmin = 0\n"
+                             "xmax = 1\n"
+                             "tiers? <exists>\n"
+                             "size = 2\n"
+                             "item []:\n"
+                             "    item [1]:\n"
+                             "        class = \"IntervalTier\"\n"
+                             "        name = \"texts\"\n"
+                             "        xmin = 0\n"
+                             "        xmax = 1\n"
+                             "        intervals: size = 1\n"
+                             "        intervals [1]:\n"
+                             "            xmin = ";
+        result += textsXmin;
+        result += "\n            xmax = ";
+        result += textsXmax;
+        result += "\n            text = \"ni\"\n"
+                  "    item [2]:\n"
+                  "        class = \"IntervalTier\"\n"
+                  "        name = \"phones\"\n"
+                  "        xmin = 0\n"
+                  "        xmax = 1\n"
+                  "        intervals: size = 1\n"
+                  "        intervals [1]:\n"
+                  "            xmin = ";
+        result += phonesXmin;
+        result += "\n            xmax = ";
+        result += phonesXmax;
+        result += "\n            text = \"n\"\n";
+        return result;
+    }
+
+    constexpr char TEXTGRID_WITHOUT_PHONES[] = R"(File type = "ooTextFile"
+Object class = "TextGrid"
+
+xmin = 0
+xmax = 1
+tiers? <exists>
+size = 1
+item []:
+    item [1]:
+        class = "IntervalTier"
+        name = "texts"
+        xmin = 0
+        xmax = 1
+        intervals: size = 1
+        intervals [1]:
+            xmin = 0
+            xmax = 1
+            text = "ni"
+)";
+
+    constexpr char TEXTGRID_WITH_EMPTY_TEXTS[] = R"(File type = "ooTextFile"
+Object class = "TextGrid"
+
+xmin = 0
+xmax = 1
+tiers? <exists>
+size = 2
+item []:
+    item [1]:
+        class = "IntervalTier"
+        name = "texts"
+        xmin = 0
+        xmax = 1
+        intervals: size = 0
+    item [2]:
+        class = "IntervalTier"
+        name = "phones"
+        xmin = 0
+        xmax = 1
+        intervals: size = 1
+        intervals [1]:
+            xmin = 0
+            xmax = 1
+            text = "n"
+)";
+
+    void expectTextGridRefused(const std::string &grid, const std::string &what,
+                               const std::string &message) {
+        Host host;
+        host.write(g_testExecutable);
+        {
+            std::ofstream out(host.root / "package" / "inferences" / "align" / "models" /
+                                  "tifa.gguf",
+                              std::ios::binary);
+            BOOST_REQUIRE_MESSAGE(static_cast<bool>(out), "cannot write " + what);
+            out << grid;
+            BOOST_REQUIRE_MESSAGE(static_cast<bool>(out), "cannot write " + what);
+        }
+        auto analyzer = host.open();
+        AlignApi::StartInput input;
+        input.audio = tone(1.0);
+        input.lyrics = "ni hao";
+        auto produced = analyzer->start(input);
+        BOOST_REQUIRE_MESSAGE(!produced, what + " should be refused");
+        const auto error = produced.error();
+        BOOST_CHECK_MESSAGE(error.code() == otter::AnalysisError::ModelFailed,
+                            what + ": " + error.toString());
+        BOOST_CHECK_MESSAGE(error.rootCause().message().find(message) != std::string::npos,
+                            what + ": unexpected error " + error.toString());
+    }
+
+}
 
 BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_ReportsWhatTheDeclarationExports) {
     Host host;
@@ -198,4 +357,22 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_StopKillsAToolThatDoesNotFinish) {
     auto second = analyzer->start(again);
     BOOST_REQUIRE_MESSAGE(static_cast<bool>(second), why(second));
     BOOST_CHECK_EQUAL(second.take()->words.size(), 3u);
+}
+
+BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsMalformedTextGrids) {
+    expectTextGridRefused(textGrid("0", "1", "0", "nan"), "NaN xmax", "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0", "inf"), "infinite xmax", "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0", "1junk"), "trailing characters",
+                          "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0", ""), "empty xmax", "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "-0.1", "1"), "negative xmin", "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0.8", "0.2"), "reversed bounds", "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0", "0"), "zero-length phone",
+                          "placed no word inside the span");
+    expectTextGridRefused(textGrid("0", "1", "2", "3"), "phone outside every word",
+                          "placed no word inside the span");
+    expectTextGridRefused(TEXTGRID_WITHOUT_PHONES, "missing phones tier",
+                          "holds no phones intervals");
+    expectTextGridRefused(TEXTGRID_WITH_EMPTY_TEXTS, "empty texts tier",
+                          "holds no texts intervals");
 }

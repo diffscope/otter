@@ -18,6 +18,7 @@
 // who needs another reading writes the lyrics as the scheme spelling that dictionary entry carries.
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -104,9 +105,8 @@ namespace otter::tifaGgml {
         // one whose name line came before it. A line the format does not define is
         // skipped, so a tier this variant does not read passes through.
         //
-        // \return The tiers, or an \c AnalysisError::ModelFailed error if the file cannot be read
-        // or
-        //         holds no tier pair the tool could have written.
+        // \return The tiers, or an \c AnalysisError::ModelFailed error if the file cannot be read,
+        //         carries a malformed or non-finite interval, or lacks intervals in either tier.
         srt::Expected<GridTiers> readTextGrid(const std::filesystem::path &path) {
             std::FILE *file = std::fopen(path.string().c_str(), "rb");
             if (file == nullptr) {
@@ -126,9 +126,23 @@ namespace otter::tifaGgml {
             std::optional<double> xmin;
             std::optional<double> xmax;
             std::string text;
-            const auto flush = [&tiers, &pendingTier, &xmin, &xmax, &text] {
-                if (!xmin || !xmax) {
-                    return;
+            bool sawText = false;
+            std::string failure;
+            const auto flush = [&]() -> bool {
+                if (!xmin && !xmax && !sawText) {
+                    return true;
+                }
+                if (!xmin || !xmax || !sawText) {
+                    failure = "an interval does not have its xmin, xmax and text";
+                    return false;
+                }
+                if (pendingTier.empty()) {
+                    failure = "an interval is outside a named tier";
+                    return false;
+                }
+                if (*xmin < 0 || *xmax < *xmin) {
+                    failure = "an interval has negative or reversed bounds";
+                    return false;
                 }
                 GridInterval interval{*xmin, *xmax, text};
                 if (pendingTier == "texts") {
@@ -139,6 +153,8 @@ namespace otter::tifaGgml {
                 xmin.reset();
                 xmax.reset();
                 text.clear();
+                sawText = false;
+                return true;
             };
             char line[1024];
             while (std::fgets(line, sizeof(line), file) != nullptr) {
@@ -153,15 +169,28 @@ namespace otter::tifaGgml {
                 const auto begins = [&view](std::string_view field) {
                     return view.rfind(field, 0) == 0;
                 };
-                const auto number = [](std::string_view field) {
-                    try {
-                        return std::stod(std::string(field));
-                    } catch (const std::exception &) {
-                        return 0.0;
+                const auto number = [](std::string_view field, double &out) {
+                    const auto first = field.find_first_not_of(" \t\r\n");
+                    if (first == std::string_view::npos) {
+                        return false;
                     }
+                    const auto last = field.find_last_not_of(" \t\r\n");
+                    field = field.substr(first, last - first + 1);
+                    double value = 0;
+                    const auto parsed =
+                        std::from_chars(field.data(), field.data() + field.size(), value);
+                    if (parsed.ec != std::errc() ||
+                        parsed.ptr != field.data() + field.size() ||
+                        !std::isfinite(value)) {
+                        return false;
+                    }
+                    out = value;
+                    return true;
                 };
                 if (begins("name = ")) {
-                    flush();
+                    if (!flush()) {
+                        break;
+                    }
                     inInterval = false;
                     const auto begin = view.find('"');
                     const auto end = view.rfind('"');
@@ -170,7 +199,9 @@ namespace otter::tifaGgml {
                                    : std::string();
                 } else if (begins("intervals [")) {
                     // A new interval of one tier starts. The triple before it is complete.
-                    flush();
+                    if (!flush()) {
+                        break;
+                    }
                     inInterval = true;
                 } else if (!inInterval) {
                     // The tier header and the file header state xmin and xmax as well, and neither
@@ -178,10 +209,21 @@ namespace otter::tifaGgml {
                     continue;
                 } else if (begins("xmin = ")) {
                     pendingTier = tierName;
-                    xmin = number(view.substr(view.find('=') + 1));
+                    double value = 0;
+                    if (!number(view.substr(view.find('=') + 1), value)) {
+                        failure = "an xmin is not a finite number";
+                        break;
+                    }
+                    xmin = value;
                 } else if (begins("xmax = ")) {
-                    xmax = number(view.substr(view.find('=') + 1));
+                    double value = 0;
+                    if (!number(view.substr(view.find('=') + 1), value)) {
+                        failure = "an xmax is not a finite number";
+                        break;
+                    }
+                    xmax = value;
                 } else if (begins("text = ")) {
+                    sawText = true;
                     const auto begin = view.find('"');
                     const auto end = view.rfind('"');
                     text = begin != std::string_view::npos && end != begin
@@ -189,13 +231,25 @@ namespace otter::tifaGgml {
                                : std::string();
                 }
             }
+            if (failure.empty()) {
+                (void) flush();
+            }
             std::fclose(file);
-            // The last interval of the last tier, which no following line closes.
-            flush();
+            if (!failure.empty()) {
+                return srt::Error(otter::AnalysisError::ModelFailed,
+                                  "the alignment the tifa CLI wrote is malformed: " + failure +
+                                      ": " + path.string());
+            }
             if (tiers.texts.empty() && tiers.phones.empty()) {
                 return srt::Error(otter::AnalysisError::ModelFailed,
                                   "the alignment the tifa CLI wrote holds no tiers: " +
                                       path.string());
+            }
+            if (tiers.texts.empty() || tiers.phones.empty()) {
+                const char *missing = tiers.texts.empty() ? "texts" : "phones";
+                return srt::Error(otter::AnalysisError::ModelFailed,
+                                  std::string("the alignment the tifa CLI wrote holds no ") +
+                                      missing + " intervals: " + path.string());
             }
             return tiers;
         }
@@ -454,6 +508,7 @@ namespace otter::tifaGgml {
                 }
 
                 std::vector<AlignApi::WordInfo> placed;
+                bool placedWord = false;
                 const auto silence = [this, &placed](double from, double to) {
                     AlignApi::WordInfo gap;
                     gap.text = m_schema.silenceLabel;
@@ -515,9 +570,17 @@ namespace otter::tifaGgml {
                         continue;
                     }
                     placed.push_back(std::move(info));
+                    placedWord = true;
                     frontier = end;
                 }
 
+                // A result of nothing but silence would claim that no word was sung, which is not
+                // an alignment of the lyrics the caller gave.
+                if (!placedWord) {
+                    return srt::Error(otter::AnalysisError::ModelFailed,
+                                      "the alignment the tifa CLI wrote placed no word inside the "
+                                      "span");
+                }
                 if (frontier < length) {
                     if (m_schema.silenceLabel.empty()) {
                         return refusesGaps();

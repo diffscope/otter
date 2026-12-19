@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -225,11 +226,17 @@ namespace otter::gameGgml {
             std::vector<std::tuple<double, double, double, bool>> notes;
         };
 
+        // Whether a pitch can be rounded to an int without overflowing.
+        bool pitchFitsInt(double pitch) {
+            return pitch >= static_cast<double>(std::numeric_limits<int>::min()) &&
+                   pitch <= static_cast<double>(std::numeric_limits<int>::max());
+        }
+
         // Parses one response line of the engine.
         //
         // \return The response, or an \c AnalysisError::ModelFailed error if the line is not a
-        // JSON
-        //         object the protocol could have written.
+        //         JSON object the protocol could have written, or a \c ModelMismatch error if a
+        //         note carries an invalid numeric value.
         srt::Expected<ServeResponse> parseServeResponse(const std::string &line) {
             stdc::json::ParseError error;
             const auto value = stdc::json::Value::fromJson(line, false, &error);
@@ -282,8 +289,43 @@ namespace otter::gameGgml {
                     return srt::Error(otter::AnalysisError::ModelFailed,
                                       "the game CLI answered with a note without its four fields");
                 }
-                response.notes.emplace_back(offset->second.toDouble(), duration->second.toDouble(),
-                                            pitch->second.toDouble(), voiced->second.toInt() != 0);
+                const auto &o = offset->second;
+                const auto &d = duration->second;
+                const auto &p = pitch->second;
+                const auto &v = voiced->second;
+                if (!o.isNumber() || !d.isNumber() || !p.isNumber()) {
+                    return srt::Error(otter::AnalysisError::ModelFailed,
+                                      "the game CLI answered with a note whose o, d or p is not "
+                                      "a number");
+                }
+                const double noteOffset = o.toDouble();
+                const double noteDuration = d.toDouble();
+                const double notePitch = p.toDouble();
+                if (!std::isfinite(noteOffset) || !std::isfinite(noteDuration) ||
+                    !std::isfinite(notePitch)) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the game CLI answered with a note whose o, d or p is not "
+                                      "finite");
+                }
+                if (noteDuration < 0) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the game CLI answered with a negative note duration");
+                }
+                if (!pitchFitsInt(notePitch)) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the game CLI answered with a pitch outside the int range");
+                }
+                bool noteVoiced = false;
+                if (v.isBool()) {
+                    noteVoiced = v.toBool();
+                } else if (v.isInt()) {
+                    noteVoiced = v.toInt() != 0;
+                } else {
+                    return srt::Error(otter::AnalysisError::ModelFailed,
+                                      "the game CLI answered with a note whose v is not a boolean "
+                                      "or an integer");
+                }
+                response.notes.emplace_back(noteOffset, noteDuration, notePitch, noteVoiced);
             }
             return response;
         }
@@ -406,8 +448,9 @@ namespace otter::gameGgml {
                     .standardOutput(stdc::Popen::Pipe);
                 otter::ggml::prepareEngine(*process);
                 if (!process->start()) {
-                    return srt::Error(process->errorCode(),
-                                      "cannot spawn the game CLI: " + process->errorMessage());
+                    return engineFailure(srt::Error(
+                        process->errorCode(),
+                        "cannot spawn the game CLI: " + process->errorMessage()));
                 }
                 {
                     // A stop that arrived before the engine existed had nothing to kill, so the
@@ -421,20 +464,18 @@ namespace otter::gameGgml {
 
                 std::string line;
                 if (!otter::ggml::readLineFromEngine(m_serve->standardOutput(), line)) {
-                    terminateEngine();
-                    return srt::Error(otter::AnalysisError::ModelFailed,
-                                      "the game CLI closed its output before announcing readiness");
+                    return engineFailure(srt::Error(
+                        otter::AnalysisError::ModelFailed,
+                        "the game CLI closed its output before announcing readiness"));
                 }
                 auto response = parseServeResponse(line);
                 if (!response) {
-                    terminateEngine();
-                    return response.takeError();
+                    return engineFailure(response.takeError());
                 }
                 if (!response->ready) {
-                    terminateEngine();
-                    return srt::Error(otter::AnalysisError::ModelFailed,
-                                      "the game CLI failed to load its model: " +
-                                          response->message);
+                    return engineFailure(srt::Error(
+                        otter::AnalysisError::ModelFailed,
+                        "the game CLI failed to load its model: " + response->message));
                 }
                 m_ready = true;
                 return srt::Expected<void>();
@@ -477,14 +518,21 @@ namespace otter::gameGgml {
                 return response->notes;
             }
 
-            // Reports the loss of the engine process, as a cancellation when one was requested and
-            // as a model failure otherwise.
-            srt::Error processLost(const std::string &what) {
+            // Releases the engine and reports \a error, as a cancellation when one was requested.
+            // The engine is released first: a process killed by a stop is the reason a read or a
+            // write failed.
+            srt::Error engineFailure(srt::Error error) {
                 terminateEngine();
                 if (cancelled()) {
                     return otter::cancelledError();
                 }
-                return srt::Error(otter::AnalysisError::ModelFailed, what);
+                return error;
+            }
+
+            // Reports the loss of the engine process, as a cancellation when one was requested and
+            // as a model failure otherwise.
+            srt::Error processLost(const std::string &what) {
+                return engineFailure(srt::Error(otter::AnalysisError::ModelFailed, what));
             }
 
             // Lays the notes out on the host's timeline, dropping those below the cutoff.
@@ -497,10 +545,26 @@ namespace otter::gameGgml {
                        double startTime, double cutoff) {
                 auto result = std::make_unique<NoteApi::Result>();
                 for (const auto &[offset, duration, pitch, voiced] : produced) {
+                    if (!std::isfinite(offset) || !std::isfinite(duration) ||
+                        !std::isfinite(pitch) || !std::isfinite(startTime + offset)) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the game engine returned a note with a non-finite "
+                                          "value");
+                    }
+                    if (duration < 0) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the game engine returned a note with a negative "
+                                          "duration");
+                    }
+                    if (!pitchFitsInt(pitch)) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the game engine returned a pitch outside the int range");
+                    }
                     const double confidence = voiced ? 1.0 : 0.0;
                     if (confidence >= cutoff) {
-                        result->notes.push_back({static_cast<int>(std::lround(pitch)),
-                                                 startTime + offset, duration, confidence});
+                        result->notes.push_back(
+                            {static_cast<int>(std::lround(pitch)), startTime + offset, duration,
+                             confidence});
                     }
                 }
                 return result;
