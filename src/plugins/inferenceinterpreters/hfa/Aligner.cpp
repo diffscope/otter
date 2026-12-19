@@ -489,10 +489,18 @@ namespace otter::hfa {
             return srt::Error(srt::Error::InvalidArgument, "ph_frame_logits is empty");
         }
 
-        // Invariant: every class row of ph_frame_logits holds at least numFrames entries, and every
-        // vocabulary class has a row. The log-softmax over the class axis and the Viterbi pass
-        // read only the frames up to numFrames, but a short or missing row would otherwise be
-        // padded with -inf and silently decoded instead of reporting the malformed model output.
+        // Invariant: every class row of ph_frame_logits holds at least numFrames entries, and the
+        // rows cover every class index the vocabulary names. The log-softmax over the class axis
+        // and the Viterbi pass read only the frames up to numFrames, but a short or missing row
+        // would otherwise be padded with -inf and silently decoded instead of reporting the
+        // malformed model output. Several labels may share one class index, so the row count is
+        // the highest index plus one rather than the number of labels.
+        int highestClass = -1;
+        for (const auto &[label, id] : m_vocabulary) {
+            highestClass = std::max(highestClass, id);
+        }
+        const std::size_t requiredRows =
+            highestClass < 0 ? 0 : static_cast<std::size_t>(highestClass) + 1;
         const std::size_t frameCountSize = static_cast<std::size_t>(numFrames);
         for (std::size_t v = 0; v < phFrameLogits.size(); ++v) {
             if (phFrameLogits[v].size() < frameCountSize) {
@@ -503,11 +511,11 @@ namespace otter::hfa {
                         std::to_string(numFrames) + " frames that the audio length requires");
             }
         }
-        if (phFrameLogits.size() < vocabSize) {
+        if (phFrameLogits.size() < requiredRows) {
             return srt::Error(srt::Error::InvalidArgument,
                               "ph_frame_logits holds " + std::to_string(phFrameLogits.size()) +
-                                  " class rows, fewer than the " + std::to_string(vocabSize) +
-                                  " classes in the vocabulary");
+                                  " class rows, fewer than the " + std::to_string(requiredRows) +
+                                  " rows that the vocabulary's highest class index requires");
         }
 
         // The reference also runs a softmax here and keeps the result as its per-frame

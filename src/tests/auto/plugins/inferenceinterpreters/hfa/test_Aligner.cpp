@@ -94,4 +94,12 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     const std::vector<float> paddedEdges(120, 0.0f);
     auto paddedResult = aligner.decode(paddedFrames, paddedEdges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(paddedResult);
+
+    // Several vocabulary labels can share one class index, as the real HFA vocabulary does, so
+    // the model needs only one row per class index rather than one row per label.
+    Aligner sharedClass({{"SP", 0}, {"a", 1}, {"a_alt", 1}}, "SP", 160, 16000);
+    const std::vector<std::vector<float>> sharedFrames(2, std::vector<float>(100, 0.0f));
+    auto sharedResult = sharedClass.decode(sharedFrames, edges,
+                                           {{"SP", "a", "SP"}, {"word"}, {-1, 0, -1}}, 1);
+    BOOST_REQUIRE(sharedResult);
 }
