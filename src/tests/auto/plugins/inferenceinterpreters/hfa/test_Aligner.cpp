@@ -66,4 +66,32 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     auto shortEdgesResult = aligner.decode(frames, shortEdges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!shortEdgesResult);
     BOOST_CHECK(shortEdgesResult.error().code() == srt::Error::InvalidArgument);
+
+    // A class row shorter than the frames the audio yields is refused instead of being padded
+    // with -inf, whether it is empty or only a little short.
+    const std::vector<float> edges(100, 0.0f);
+    const std::vector<std::vector<float>> shortSecondRow{
+        std::vector<float>(100, 0.0f), std::vector<float>(99, 0.0f)};
+    auto shortRowResult = aligner.decode(shortSecondRow, edges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!shortRowResult);
+    BOOST_CHECK(shortRowResult.error().code() == srt::Error::InvalidArgument);
+
+    const std::vector<std::vector<float>> emptySecondRow{
+        std::vector<float>(100, 0.0f), {}};
+    auto emptyRowResult = aligner.decode(emptySecondRow, edges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!emptyRowResult);
+    BOOST_CHECK(emptyRowResult.error().code() == srt::Error::InvalidArgument);
+
+    // A vocabulary class without a row is refused instead of decoding from -inf logits.
+    const std::vector<std::vector<float>> missingRow{std::vector<float>(100, 0.0f)};
+    auto missingRowResult = aligner.decode(missingRow, edges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!missingRowResult);
+    BOOST_CHECK(missingRowResult.error().code() == srt::Error::InvalidArgument);
+
+    // Rows and edges that carry the padded frames the model produces beyond the audio are
+    // accepted and trimmed to the audio's frame count.
+    const std::vector<std::vector<float>> paddedFrames(2, std::vector<float>(120, 0.0f));
+    const std::vector<float> paddedEdges(120, 0.0f);
+    auto paddedResult = aligner.decode(paddedFrames, paddedEdges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(paddedResult);
 }

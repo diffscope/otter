@@ -1,3 +1,4 @@
+#include <limits>
 #include <vector>
 
 #include <analysisutil/KnownNotes.h>
@@ -30,10 +31,18 @@ BOOST_AUTO_TEST_CASE(notes_use_absolute_timeline_and_tolerate_roundoff) {
              {{10, -1}},
              {{10, 3}},
              {{10, 1.1}, {11, 0.5}},
-             {{11, 0.5}, {10, 0.5}}
+             {{11, 0.5}, {10, 0.5}},
+             {{std::numeric_limits<double>::quiet_NaN(), 1}},
+             {{10, std::numeric_limits<double>::quiet_NaN()}}
     }) {
         auto invalid = otter::support::checkKnownNotes(notes, audio);
         BOOST_REQUIRE(!invalid);
         BOOST_CHECK(invalid.error().code() == srt::Error::InvalidArgument);
     }
+
+    otter::Api::Common::L1::AudioSegment nanAudio = audio;
+    nanAudio.startTime = std::numeric_limits<double>::quiet_NaN();
+    auto invalidAudio = otter::support::checkKnownNotes({{10, 1}}, nanAudio);
+    BOOST_REQUIRE(!invalidAudio);
+    BOOST_CHECK(invalidAudio.error().code() == srt::Error::InvalidArgument);
 }

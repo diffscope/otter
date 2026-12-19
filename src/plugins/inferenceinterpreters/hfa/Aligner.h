@@ -68,15 +68,17 @@ namespace otter::hfa {
 
         /// Decodes the words and phones of \p phrase from the model output.
         ///
-        /// \param phFrameLogits batch 0 of the model output, laid out [classes][frames]. Taken by
-        ///        value because the decode masks and trims it in place, so a caller that no longer
-        ///        needs it moves it in instead of copying it
+        /// \param phFrameLogits batch 0 of the model output, laid out [classes][frames]. Every
+        ///        class row must cover at least one entry per decoded frame, and every vocabulary
+        ///        class must have a row. Taken by value because the decode masks and trims it in
+        ///        place, so a caller that no longer needs it moves it in instead of copying it
         /// \param phEdgeLogits one edge logit per frame, taken by value for the same reason
         /// \param wavLength length of the audio in seconds. Audio shorter than one frame is
         ///        rejected, because no word can be placed in it
         /// \return The decoded words, or \c srt::Error::InvalidArgument if a phoneme of \p phrase
         ///         is not in the vocabulary, the audio is shorter than one frame, the logits are
-        ///         empty or shorter than the audio, or the decode yields more phonemes than frames.
+        ///         empty, ragged, shorter than the audio or missing a vocabulary class row, or the
+        ///         decode yields more phonemes than frames.
         ///
         /// The separators are excluded from the words because they represent the gaps between
         /// words.

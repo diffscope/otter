@@ -20,9 +20,9 @@ namespace otter::support {
     /// rounding errors and nothing else.
     inline constexpr double TIME_EPSILON = 1e-9;
 
-    /// Checks that \a notes lie inside \a audio: each note has a positive duration, no note
-    /// starts before the span or ends after it, and the notes are in ascending order without
-    /// overlap.
+    /// Checks that \a notes lie inside \a audio: the audio and every note carry finite times,
+    /// each note has a positive duration, no note starts before the span or ends after it, and
+    /// the notes are in ascending order without overlap.
     ///
     /// Known notes are stated on the host's timeline, like every time in the contract. A note
     /// outside the span is a caller error and is not clamped, because clamping would move the

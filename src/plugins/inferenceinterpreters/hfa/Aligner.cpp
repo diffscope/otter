@@ -485,8 +485,29 @@ namespace otter::hfa {
                               "the audio is shorter than one frame of the model");
         }
 
-        if (phFrameLogits.empty() || phFrameLogits[0].empty()) {
+        if (phFrameLogits.empty()) {
             return srt::Error(srt::Error::InvalidArgument, "ph_frame_logits is empty");
+        }
+
+        // Invariant: every class row of ph_frame_logits holds at least numFrames entries, and every
+        // vocabulary class has a row. The log-softmax over the class axis and the Viterbi pass
+        // read only the frames up to numFrames, but a short or missing row would otherwise be
+        // padded with -inf and silently decoded instead of reporting the malformed model output.
+        const std::size_t frameCountSize = static_cast<std::size_t>(numFrames);
+        for (std::size_t v = 0; v < phFrameLogits.size(); ++v) {
+            if (phFrameLogits[v].size() < frameCountSize) {
+                return srt::Error(
+                    srt::Error::InvalidArgument,
+                    "ph_frame_logits row " + std::to_string(v) + " holds " +
+                        std::to_string(phFrameLogits[v].size()) + " frames, fewer than the " +
+                        std::to_string(numFrames) + " frames that the audio length requires");
+            }
+        }
+        if (phFrameLogits.size() < vocabSize) {
+            return srt::Error(srt::Error::InvalidArgument,
+                              "ph_frame_logits holds " + std::to_string(phFrameLogits.size()) +
+                                  " class rows, fewer than the " + std::to_string(vocabSize) +
+                                  " classes in the vocabulary");
         }
 
         // The reference also runs a softmax here and keeps the result as its per-frame
