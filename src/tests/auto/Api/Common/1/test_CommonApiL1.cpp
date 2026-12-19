@@ -38,6 +38,20 @@ BOOST_AUTO_TEST_CASE(knob_declarations_are_read_and_malformed_ones_are_refused) 
     BOOST_CHECK(!Common::Knob::read(
         parse(R"({"minimum": "0", "maximum": 1.0, "default": 0.5})"), "k"));
 
+    // An overflowing exponent parses as an infinity, which must not become a bound or a default
+    // the range test accepts.
+    for (const char *text : {
+             R"({"minimum": 0.0, "maximum": 1e999, "default": 0.5})",
+             R"({"minimum": -1e999, "maximum": 1.0, "default": 0.5})",
+             R"({"minimum": 0.0, "maximum": 1.0, "default": 1e999})",
+             R"({"minimum": 0.0, "maximum": 1.0, "default": -1e999})",
+         }) {
+        auto refused = Common::Knob::read(parse(text), "k");
+        BOOST_REQUIRE_MESSAGE(!refused, text);
+        BOOST_CHECK(refused.error().code() == srt::Error::InvalidFormat);
+        BOOST_CHECK_MESSAGE(refused.error().message().find("finite") != std::string::npos, text);
+    }
+
     auto steps =
         Common::IntKnob::read(parse(R"({"minimum": 1, "maximum": 64, "default": 8})"), "steps");
     BOOST_REQUIRE(steps);

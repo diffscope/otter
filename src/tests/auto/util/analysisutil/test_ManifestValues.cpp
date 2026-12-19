@@ -57,6 +57,19 @@ BOOST_AUTO_TEST_CASE(test_ManifestValues_ReadsNumbersInRange) {
                       1e-9);
     BOOST_CHECK(!otter::manifest::readPositiveDouble(parse("0"), "interval"));
 
+    // An overflowing exponent parses as an infinity, which is not a value either reader accepts.
+    for (const char *text : {"1e999", "-1e999"}) {
+        auto positive = otter::manifest::readPositiveDouble(parse(text), "interval");
+        BOOST_REQUIRE_MESSAGE(!positive, text);
+        BOOST_CHECK(positive.error().code() == srt::Error::InvalidFormat);
+        BOOST_CHECK_MESSAGE(positive.error().message().find("finite") != std::string::npos, text);
+
+        auto unit = otter::manifest::readUnitDouble(parse(text), "threshold");
+        BOOST_REQUIRE_MESSAGE(!unit, text);
+        BOOST_CHECK(unit.error().code() == srt::Error::InvalidFormat);
+        BOOST_CHECK_MESSAGE(unit.error().message().find("finite") != std::string::npos, text);
+    }
+
     BOOST_CHECK_CLOSE(otter::manifest::readUnitDouble(parse("0.03"), "threshold").take(), 0.03,
                       1e-9);
     BOOST_CHECK(otter::manifest::readUnitDouble(parse("0"), "threshold"));

@@ -1,6 +1,7 @@
 #include "BeatThisInterpreter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -302,7 +303,15 @@ namespace otter::beatthis {
                 return srt::Error(srt::Error::InvalidFormat,
                                   "the beatthis configuration needs a number for minLogit");
             }
-            result->post.minLogit = it->second.toDouble();
+            const auto minLogit = it->second.toDouble();
+            // An overflowing exponent parses as an infinity, which is not a threshold a finite
+            // logit can be compared with.
+            if (!std::isfinite(minLogit)) {
+                return srt::Error(
+                    srt::Error::InvalidFormat,
+                    "the beatthis configuration needs a finite number for minLogit");
+            }
+            result->post.minLogit = minLogit;
         }
 
         return std::unique_ptr<srt::ContribConfiguration>(result.release());

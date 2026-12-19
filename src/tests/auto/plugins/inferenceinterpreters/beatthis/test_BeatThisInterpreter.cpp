@@ -19,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <stdcorelib/plugin/plugin.h>
@@ -187,6 +188,36 @@ namespace {
         return clicks(20.0, 0.5);
     }
 
+    // Writes a beatthis package whose configuration sets \a field to the raw JSON text \a value,
+    // so that a number a JSON writer would not produce can reach the reader through the parser.
+    void writeBeatThis(const std::filesystem::path &root, const char *field, const char *value) {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "inferences" / "tempo");
+        {
+            std::ofstream manifest(root / "desc.json");
+            BOOST_REQUIRE_MESSAGE(manifest.is_open(),
+                                  "cannot write " << (root / "desc.json").string());
+            manifest << R"({"$version": "1.0", "id": "otter/test-beatthis-configuration", )"
+                     << R"("version": "1.0.0.0", "compatVersion": "1.0.0.0", "runtimeLevel": 1, )"
+                     << R"("contributions": {"inference": [{"id": "tempo", "path": )"
+                     << R"("./inferences/tempo/inference.json"}]}})";
+        }
+        {
+            const auto path = root / "inferences" / "tempo" / "inference.json";
+            std::ofstream declaration(path);
+            BOOST_REQUIRE_MESSAGE(declaration.is_open(), "cannot write " << path.string());
+            declaration
+                << R"({"interface": "org.openvpi.otter.inference.Tempo", "level": 1, )"
+                << R"("variant": "beatthis", "name": "BeatThis", "exports": {"sampleRate": 22050, )"
+                << R"("channelCount": 1}, "configuration": {"model": "./tempo.onnx", ")"
+                << field << R"(": )" << value << "}}";
+        }
+        {
+            std::ofstream model(root / "inferences" / "tempo" / "tempo.onnx", std::ios::binary);
+            model << '\0';
+        }
+    }
+
 }
 
 STDC_EXPORT_STATIC_PLUGIN(BeatThisPlugin, srt::InferenceInterpreterPlugin::IID,
@@ -282,6 +313,39 @@ BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_ReportsProgress) {
     BOOST_REQUIRE_MESSAGE(static_cast<bool>(produced), otter::test::why(produced));
     BOOST_REQUIRE(!reported.empty());
     BOOST_CHECK_CLOSE(reported.back(), 1.0, 1e-9);
+}
+
+// The configuration reader accepts minLogit as a number that may be negative and fps as a
+// positive number, but neither may be an infinity. A decimal that overflows parses as one, so a
+// declaration carrying it is refused at load.
+BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RefusesNonFiniteConfigurationValues) {
+    struct Scratch {
+        std::filesystem::path path;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    };
+
+    Host host;
+    int index = 0;
+    for (const char *field : {"fps", "minLogit"}) {
+        for (const char *value : {"1e999", "-1e999"}) {
+            Scratch scratch{std::filesystem::temp_directory_path() /
+                            ("otter-beatthis-nonfinite-" + std::to_string(index++))};
+            writeBeatThis(scratch.path, field, value);
+            auto opened = host.unit.openPackage(scratch.path, srt::SynthUnit::Load);
+            BOOST_REQUIRE_MESSAGE(!opened, field << " " << value << " should be refused");
+            const auto refusal = opened.error().rootCause();
+            BOOST_CHECK_MESSAGE(refusal.code() == srt::Error::InvalidFormat,
+                                field << " " << value << ": " << refusal.message());
+            BOOST_CHECK_MESSAGE(refusal.message().find(field) != std::string::npos,
+                                field << " " << value << ": " << refusal.message());
+            BOOST_CHECK_MESSAGE(refusal.message().find("finite") != std::string::npos,
+                                field << " " << value << ": " << refusal.message());
+        }
+    }
 }
 
 // The release package, when the host fetched one, runs the trained weights. The fixture cases pin

@@ -350,6 +350,46 @@ class Packages(unittest.TestCase):
         report = self.check(self.write("knob", lint.F0, "rmvpe", exports, {"model": "./m.onnx"}))
         self.assertGreater(report.errors, 0)
 
+    def test_non_finite_numbers_are_errors(self):
+        # json.loads accepts NaN and Infinity, and a decimal that overflows becomes an infinity.
+        # The readers require finite numbers, so the lint rejects every non-finite value instead of
+        # letting a NaN pass an ordering comparison or an infinity widen a range.
+        for index, (key, value) in enumerate((("maxSegmentDuration", float("nan")),
+                                              ("maxSegmentDuration", float("inf")),
+                                              ("interval", float("nan")),
+                                              ("interval", float("inf")))):
+            exports = copy.deepcopy(F0_EXPORTS)
+            exports[key] = value
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                report = self.check(self.write(f"nonfinite{index}", lint.F0, "rmvpe", exports,
+                                               {"model": "./m.onnx"}))
+            self.assertGreater(report.errors, 0, (key, value))
+            self.assertIn(f"{key} must be a finite number", output.getvalue(), (key, value))
+
+        # A knob bound that is an infinity makes every finite value lie inside the range.
+        exports = copy.deepcopy(F0_EXPORTS)
+        exports["knobs"]["voicingThreshold"] = {"minimum": 0.0, "maximum": float("inf"),
+                                                "default": 0.5}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            report = self.check(self.write("nonfiniteknob", lint.F0, "rmvpe", exports,
+                                           {"model": "./m.onnx"}))
+        self.assertGreater(report.errors, 0)
+        self.assertIn("must be a finite number", output.getvalue())
+
+        # The game configuration carries two more real values, timestep and scheduleStart.
+        for index, (key, value) in enumerate((("timestep", float("inf")),
+                                              ("scheduleStart", float("nan")))):
+            configuration = copy.deepcopy(NOTE_CONFIGURATION)
+            configuration[key] = value
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                report = self.check(self.write(f"nonfinitenote{index}", lint.NOTE, "game",
+                                               NOTE_EXPORTS, configuration, "note"))
+            self.assertGreater(report.errors, 0, (key, value))
+            self.assertIn(f"{key} must be a finite number", output.getvalue(), (key, value))
+
     def test_the_two_blocks_must_agree(self):
         exports = dict(NOTE_EXPORTS)
         exports["languages"] = ["zxx", "eng"]

@@ -31,6 +31,7 @@ has no project above it, and the absence is then reported as a warning rather th
 
 import argparse
 import json
+import math
 import re
 import pathlib
 import sys
@@ -339,6 +340,25 @@ def positive_int(value) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and 1 <= value <= INT_MAX
 
 
+def finite_number(value) -> bool:
+    """Returns whether a value is a finite number.
+
+    A float may be NaN or an infinity, both of which `json.loads` accepts, and an integer too
+    large for a double overflows it to an infinity. The readers refuse all of them.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def positive_number(value) -> bool:
+    """Returns whether the readers accept a value as a finite number greater than zero."""
+    return finite_number(value) and value > 0
+
+
 def resolve(base: Path, value: str) -> Path:
     """Resolves a declaration path as the readers do, treating \\ as a separator in addition to /."""
     return (base / value.replace("\\", "/")).resolve()
@@ -374,6 +394,9 @@ def check_knob(where: str, name: str, kind: str, value, report: Report) -> None:
             return
         if kind == "intKnob" and not -INT_MAX <= item <= INT_MAX:
             report.error(where, f"the knob {name}.{key} is out of range")
+            return
+        if kind != "intKnob" and not finite_number(item):
+            report.error(where, f"the knob {name}.{key} must be a finite number")
             return
     if not value["minimum"] <= value["default"] <= value["maximum"]:
         report.error(where, f"the knob {name} must have minimum <= default <= maximum")
@@ -444,8 +467,8 @@ def check_exports(where: str, interface: str, exports, report: Report) -> dict:
             report.error(where, f"{key} must be a positive integer no larger than {INT_MAX}")
     for key in ("interval", "maxSegmentDuration"):
         value = exports.get(key)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
-            report.error(where, f"{key} must be a number greater than zero")
+        if value is not None and not positive_number(value):
+            report.error(where, f"{key} must be a finite number greater than zero")
     if "supportsKnownNotes" in exports and not isinstance(exports["supportsKnownNotes"], bool):
         report.error(where, "supportsKnownNotes must be a boolean")
     languages = exports.get("languages")
@@ -653,13 +676,11 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
 
     if interface == NOTE:
         timestep = configuration.get("timestep")
-        if timestep is not None and (isinstance(timestep, bool)
-                                     or not isinstance(timestep, (int, float)) or timestep <= 0):
-            report.error(where, "timestep must be a number greater than zero")
+        if timestep is not None and not positive_number(timestep):
+            report.error(where, "timestep must be a finite number greater than zero")
         start = configuration.get("scheduleStart")
-        if start is not None and (isinstance(start, bool) or not isinstance(start, (int, float))
-                                  or not 0 <= start <= 1):
-            report.error(where, "scheduleStart must be a number between 0 and 1")
+        if start is not None and (not finite_number(start) or not 0 <= start <= 1):
+            report.error(where, "scheduleStart must be a finite number between 0 and 1")
         if variant == "game-ggml":
             # The ggml engine opens no session for the model that converts durations into
             # boundaries, so the alignment path does not exist for the variant and the exports

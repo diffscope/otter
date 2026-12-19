@@ -35,10 +35,10 @@ namespace otter::manifest {
     /// Reads an integer greater than zero.
     srt::Expected<int> readPositiveInt(const srt::JsonValue &value, std::string_view what);
 
-    /// Reads a number greater than zero.
+    /// Reads a finite number greater than zero.
     srt::Expected<double> readPositiveDouble(const srt::JsonValue &value, std::string_view what);
 
-    /// Reads a number in the inclusive range from 0 to 1.
+    /// Reads a finite number in the inclusive range from 0 to 1.
     srt::Expected<double> readUnitDouble(const srt::JsonValue &value, std::string_view what);
 
     /// Reads a non-empty string.

@@ -1,6 +1,7 @@
 #include "ManifestValues.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -57,6 +58,12 @@ namespace otter::manifest {
             return srt::Error(srt::Error::InvalidFormat, std::string(what) + " must be a number");
         }
         const auto number = value.toDouble();
+        // A decimal that overflows the range of double parses as an infinity, which would pass
+        // the positive test below.
+        if (!std::isfinite(number)) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              std::string(what) + " must be a finite number greater than zero");
+        }
         if (!(number > 0)) {
             return srt::Error(srt::Error::InvalidFormat,
                               std::string(what) + " must be greater than zero");
@@ -69,6 +76,11 @@ namespace otter::manifest {
             return srt::Error(srt::Error::InvalidFormat, std::string(what) + " must be a number");
         }
         const auto number = value.toDouble();
+        // A NaN satisfies neither range comparison, so it has to be refused before them.
+        if (!std::isfinite(number)) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              std::string(what) + " must be a finite number between 0 and 1");
+        }
         if (number < 0 || number > 1) {
             return srt::Error(srt::Error::InvalidFormat,
                               std::string(what) + " must be between 0 and 1");

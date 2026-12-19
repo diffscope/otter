@@ -1,5 +1,6 @@
 #include <otter/Api/Common/1/CommonApiL1.h>
 
+#include <cmath>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -97,7 +98,14 @@ namespace otter::Api::Common::L1 {
                 return srt::Error(srt::Error::InvalidFormat,
                                   std::string(what) + "." + key + " must be a number");
             }
-            *target = item.toDouble();
+            const auto number = item.toDouble();
+            // An infinity parses from an overflowing exponent and would pass every comparison of
+            // the range test, and a NaN satisfies neither half of one, so both are refused here.
+            if (!std::isfinite(number)) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  std::string(what) + "." + key + " must be a finite number");
+            }
+            *target = number;
         }
         if (auto checked = checkKnobRange(knob, what); !checked) {
             return checked.takeError();
