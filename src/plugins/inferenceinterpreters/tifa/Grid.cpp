@@ -180,9 +180,10 @@ namespace otter::tifa {
             // A repeated number is not a fault: the exporter gives a symbol that two languages
             // merge, one phoneme with two spellings, a single number, and both spellings are
             // what the text side looks up.
-            if (!index.isInt() || index.toInt() < 0) {
-                return srt::Error(srt::Error::InvalidFormat, "the vocabulary entry " + label +
-                                                                 " is not a non-negative integer");
+            if (!index.isInt() || index.toInt() <= 0) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the vocabulary entry " + label +
+                                      " is not a positive integer; 0 is reserved for padding");
             }
             result.m_symbols.emplace(label, index.toInt());
         }

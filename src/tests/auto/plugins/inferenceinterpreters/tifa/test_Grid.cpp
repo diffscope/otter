@@ -65,7 +65,8 @@ BOOST_AUTO_TEST_CASE(vocabulary_dictionary_and_candidate_grid_keep_pronunciation
 BOOST_AUTO_TEST_CASE(malformed_vocabulary_is_rejected) {
     TemporaryDirectory temporary;
     for (const auto &text :
-         {"{}", R"({"symbols":{}})", R"({"symbols":{"a":-1}})", R"({"symbols":{"a":"one"}})"}) {
+         {"{}", R"({"symbols":{}})", R"({"symbols":{"a":0}})", R"({"symbols":{"a":-1}})",
+          R"({"symbols":{"a":"one"}})"}) {
         auto invalid = otter::tifa::Vocabulary::read(temporary.write("bad.json", text));
         BOOST_REQUIRE(!invalid);
         BOOST_CHECK(invalid.error().code() == srt::Error::InvalidFormat);

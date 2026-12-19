@@ -1,6 +1,8 @@
 #include "Scoring.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <unordered_map>
@@ -54,7 +56,8 @@ namespace otter::tifa {
         // The table is the graph's own account of a grid the caller handed over, so the two can
         // disagree: a fragment that names a word or a segment the tensors do not carry would be
         // read past its own end, and one that holds more slots than a segment's offset axis has
-        // places for would be indexed outside it. Refusing beats indexing past the end of either.
+        // places for would be indexed outside it. A negative length would walk the offset backwards
+        // out of the table, so it is refused as well. Refusing beats indexing past the end of any.
         srt::Expected<void> checkTable(const Fragments &table,
                                        const std::vector<std::vector<bool>> &valid) {
             if (table.fragments == 0 || table.candidates == 0 ||
@@ -64,6 +67,33 @@ namespace otter::tifa {
                 table.tails.size() != table.fragments * table.fragments || table.capacity.empty()) {
                 return srt::Error(srt::Error::InvalidFormat,
                                   "the score graph returned a fragment table of no known shape");
+            }
+            for (std::size_t fragment = 0; fragment < table.fragments; ++fragment) {
+                for (std::size_t candidate = 0; candidate < table.candidates; ++candidate) {
+                    const auto length = table.lengths[fragment * table.candidates + candidate];
+                    if (length < 0) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the scoring template gives fragment " +
+                                              std::to_string(fragment) + " candidate " +
+                                              std::to_string(candidate) + " the negative length " +
+                                              std::to_string(length));
+                    }
+                }
+            }
+            // The score graph writes -inf into the cost slots a candidate does not fit at, so -inf
+            // is a legal cost; a NaN or a positive infinity is not. Tails are sums of log
+            // probabilities and are never non-finite in a valid table.
+            for (const auto cost : table.costs) {
+                if (std::isnan(cost) || cost == std::numeric_limits<float>::infinity()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the score graph returned a cost that is not finite or -inf");
+                }
+            }
+            for (const auto tail : table.tails) {
+                if (!std::isfinite(tail)) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the score graph returned a tail score that is not finite");
+                }
             }
             for (const auto &descriptor : table.descriptors) {
                 if (descriptor[0] < 0 || descriptor[0] > static_cast<std::int64_t>(valid.size())) {
@@ -120,7 +150,12 @@ namespace otter::tifa {
                     from = {current, 0};
                 }
                 const auto length = table.lengths[fragment * table.candidates + candidate];
-                if (from.used + length > slotsOf(slots, from.segment)) {
+                const auto limit = slotsOf(slots, from.segment);
+                // checkTable already refuses negative lengths and keeps every offset within its
+                // segment's slots. The bounds are restated so the indices below cannot leave the
+                // table even if a caller skipped it, and the subtraction cannot overflow.
+                if (length < 0 || from.used < 0 || from.used > limit ||
+                    length > limit - from.used) {
                     return std::nullopt;
                 }
                 score += table.costs[(fragment * table.candidates + candidate) * table.fragments +

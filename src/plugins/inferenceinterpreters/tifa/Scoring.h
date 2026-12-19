@@ -22,11 +22,14 @@ namespace otter::tifa {
         /// ties a fragment to the word it belongs to, 0 marking the padding fragment.
         std::vector<std::array<std::int64_t, 2>> descriptors;
 
-        /// How many of a fragment's rows each candidate fills: [fragments, candidates].
+        /// How many of a fragment's rows each candidate fills: [fragments, candidates]. A negative
+        /// length is refused with the table before any walk reads it.
         std::vector<std::int64_t> lengths;
 
         /// The log probability a candidate scored in a fragment, by the offset that candidate has
-        /// already spent in the fragment's segment: [fragments, candidates, fragments].
+        /// already spent in the fragment's segment: [fragments, candidates, fragments]. The score
+        /// graph writes -inf in the slots a candidate does not fit at, and the walk never reads
+        /// those slots.
         std::vector<float> costs;
 
         /// The SPACE suffix of a segment, by the offset spent in it: [fragments, fragments].
