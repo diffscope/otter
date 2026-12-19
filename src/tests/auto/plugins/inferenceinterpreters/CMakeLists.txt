@@ -11,14 +11,36 @@
 # The plugin that the analysis tests use in place of a model, one directory per plugin
 add_subdirectory(stub)
 
-# otter_add_interpreter_test(<source> <directory> [<libraries>...])
+# otter_add_interpreter_test(<source> <directory> [MODEL_CASE <suite>/<case>] [<libraries>...])
 #
 # Adds the test of the interpreter of inferenceinterpreters/<directory>, which links <libraries>,
 # the objects of that plugin among them, and reads the plugin.json of that directory through
 # OTTER_TEST_PLUGIN_MANIFEST. The test reports with OTTER_TEST_SKIP_EXIT_CODE that it did not run.
+#
+# A suite whose real-model case needs packages from OTTER_TEST_MODELS_DIR names that case in
+# MODEL_CASE. The ordinary test then excludes only that case, so a missing model directory cannot
+# hide the suite's offline cases behind a skip. The case gets its own test registration whose skip
+# return code is still 77.
 function(otter_add_interpreter_test _source _directory)
     get_filename_component(_name ${_source} NAME_WE)
-    add_auto_test(${_source} ${ARGN})
+    set(options)
+    set(oneValueArgs MODEL_CASE)
+    set(multiValueArgs)
+    cmake_parse_arguments(FUNC "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    if(FUNC_MODEL_CASE)
+        if(NOT TARGET Boost::unit_test_framework)
+            return()
+        endif()
+        add_executable(${_name} ${_source})
+        target_link_libraries(${_name} PRIVATE Boost::unit_test_framework ${FUNC_UNPARSED_ARGUMENTS})
+        add_test(NAME ${_name} COMMAND $<TARGET_FILE:${_name}> --run_test=!${FUNC_MODEL_CASE})
+        add_test(NAME ${_name}_RealModels
+            COMMAND $<TARGET_FILE:${_name}> --run_test=${FUNC_MODEL_CASE})
+        set_tests_properties(${_name}_RealModels PROPERTIES
+            SKIP_RETURN_CODE ${OTTER_TEST_SKIP_EXIT_CODE})
+    else()
+        add_auto_test(${_source} ${ARGN})
+    endif()
     if(NOT TARGET ${_name})
         return()
     endif()
@@ -48,19 +70,29 @@ endif()
 if(OTTER_HAS_DSINFER)
     set(_onnx_test_links synthrt-otter onnxutil synthrt::dsinfer)
     otter_add_interpreter_test(rmvpe/test_RmvpeInterpreter.cpp rmvpe
-        otterrmvpe_objects ${_onnx_test_links})
+        otterrmvpe_objects ${_onnx_test_links}
+        MODEL_CASE test_RmvpeInterpreter/test_RmvpeInterpreter_EstimatesWithTheTrainedModel)
     otter_add_interpreter_test(game/test_GameInterpreter.cpp game
-        ottergame_objects ${_onnx_test_links})
+        ottergame_objects ${_onnx_test_links}
+        MODEL_CASE test_GameInterpreter/test_GameInterpreter_TranscribesWithTheTrainedModel)
     otter_add_interpreter_test(hfa/test_HfaInterpreter.cpp hfa
-        otterhfa_objects ${_onnx_test_links})
+        otterhfa_objects ${_onnx_test_links}
+        MODEL_CASE test_HfaInterpreter/test_HfaInterpreter_AlignsWithTheTrainedModel)
     otter_add_interpreter_test(tifa/test_TifaInterpreter.cpp tifa
-        ottertifa_objects ${_onnx_test_links})
+        ottertifa_objects ${_onnx_test_links}
+        MODEL_CASE test_TifaInterpreter/test_TifaInterpreter_AlignsWithTheTrainedModel)
     otter_add_interpreter_test(beatthis/test_BeatThisInterpreter.cpp beatthis
-        otterbeatthis_objects ${_onnx_test_links})
+        otterbeatthis_objects ${_onnx_test_links}
+        MODEL_CASE test_BeatThisInterpreter/test_BeatThisInterpreter_DetectsTheTempoOfARealModel)
     otter_add_interpreter_test(k10/test_KeyInterpreter.cpp k10
-        otterk10_objects ${_onnx_test_links})
+        otterk10_objects ${_onnx_test_links}
+        MODEL_CASE test_KeyInterpreter/test_KeyInterpreter_ReadsTheKeyOfARealModel)
     list(APPEND _otter_plugin_tests test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter
-                                    test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter)
+                                    test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter
+                                    test_RmvpeInterpreter_RealModels test_GameInterpreter_RealModels
+                                    test_HfaInterpreter_RealModels test_TifaInterpreter_RealModels
+                                    test_BeatThisInterpreter_RealModels
+                                    test_KeyInterpreter_RealModels)
 endif()
 
 # The ggml providers exist only in a build that named their engines, so their tests exist only
@@ -136,6 +168,9 @@ foreach(_model_test IN ITEMS test_RmvpeInterpreter test_GameInterpreter test_Hfa
             add_dependencies(${_model_test} otter_model_fixtures)
         else()
             set_tests_properties(${_model_test} PROPERTIES DISABLED TRUE)
+            if(TEST ${_model_test}_RealModels)
+                set_tests_properties(${_model_test}_RealModels PROPERTIES DISABLED TRUE)
+            endif()
         endif()
         target_compile_definitions(${_model_test} PRIVATE
             OTTER_TEST_FIXTURE_DIR="${OTTER_TEST_FIXTURE_DIR}"
