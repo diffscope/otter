@@ -502,8 +502,8 @@ spec 2.4 将声明文件分为三层，三类内容分别对应：
 {
   "$version": "1.0",
   "id": "otter/rmvpe",
-  "version": "0.1.0.0",
-  "compatVersion": "0.1.0.0",
+  "version": "0.5.0.0",
+  "compatVersion": "0.5.0.0",
   "runtimeLevel": 1,
   "contributions": {
     "inference": [
@@ -603,7 +603,7 @@ TIFA 是第二个将模型自带文件一并打包的变体（A29）：五张图
   }
 ```
 
-七个变体的声明不入库（一个变体一个目录），版本均为 0.1.0.0（`inferences/` 布局， A26）；模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。本次发布由标签 `models-v0.1` 承载，内容是六个包的 zip 与一份列出六者的 `manifest.json`（六包清单与 `ved` 不发的理由以 [Packages.md](Packages.md) 为准）。
+七个变体的声明不入库（一个变体一个目录），版本均为 0.5.0.0（`inferences/` 布局， A26）；模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。现行发布由标签 `models-v0.5` 承载，内容是六个包的 zip 与一份列出六者的 `manifest.json`（六包清单与 `ved` 不发的理由以 [Packages.md](Packages.md) 为准）。
 
 ## 7. 插件结构
 
@@ -858,7 +858,7 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 
 ### A25 — 模型包一次发布三份，`manifest.json` 全量重写
 
-> **发布内容已由 A26 与 A31 更新。** 本条所述的 0.1.0.0 包采用旧布局，当前 otter 不再能够载入；A26 之后的 0.2.0.0 包曾由 `models-v0.3.0.0` 提供（历史，该标签已删除），A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`（当前包集合与版本以 [Packages.md](Packages.md) 为准）。本条的发布原则（清单全量重写、新版本另开标签）仍然有效。
+> **发布内容已由 A26 与 A31 更新。** 本条所述的 0.1.0.0 包采用旧布局，当前 otter 不再能够载入；A26 之后的 0.2.0.0 包曾由 `models-v0.3.0.0` 提供（历史，该标签已删除），A31 起包版本回到 0.1.0.0 并发布为 `models-v0.1`（历史），现行发布为 `models-v0.5`，六个包均为 0.5.0.0（当前包集合与版本以 [Packages.md](Packages.md) 为准）。本条的发布原则（清单全量重写、新版本另开标签）仍然有效。
 
 **决策**（历史）：发布标签 `models-v0.2.0.0`，内含 `otter-rmvpe-0.1.0.0.zip`、`otter-game-0.1.0.0.zip`、 `otter-hfa-0.1.0.0.zip` 与一份列出三者的 `manifest.json`；前两份与 `models-v0.1.0.0` 中的文件逐字节相同（经 SHA512 核对后重新上传），第三份为新增。`hfa` 的权重取自 [HubertFA v0.0.7](https://github.com/wolfgitpr/HubertFA)（Apache-2.0），包内不附 `LICENSE`，来源与许可在 release notes 中说明。
 
@@ -872,7 +872,7 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 
 **依据**：A1 的前提「`InferenceSpec` 只能经 import 创建执行体」与 synthrt 的实现不符。 `InferenceSpec::createInference` 是公开方法，只校验模块已载入、选项与模块的契约一致，不要求存在 importer；wolf 的测试即以此方式在顶层创建 G2P/S2P 执行体。A1 的另一项理由「扩展 traits 以 spec 类型为键，因此需要自有的 spec 类型」也随之失效，因为不再使用扩展。自有类别不追加字段（A2 的结论对 inference 同样成立），其唯一作用是为扩展提供作为键的 spec 类型。
 
-**得失**：删除类别层（`AnalysisContrib`、`AnalysisExtension`、`AnalysisProviderPlugin`、 `linkAnalysisCategory()` 与静态注册、`checkRuntimeOptions`）后，宿主无须为链接器保留锚点，也无须另配一条类别路径；包只依赖 Runtime Level 1 的内置类别，结构与 wolf 的 G2P/S2P 相同。分析器也因此可以被其他模块 import。`test_AnalysisContrib` 断言链接 otter 不注册任何类别。代价是接口改名、包布局从 `analyzers/*/analysis.json` 改为 `inferences/*/inference.json`，当时三个包升级到 0.2.0.0 重新发布（历史），旧布局包在当前 otter 下不再能够载入。发布标签 `models-v0.3.0.0` 曾提供这三个 0.2.0.0 包（一份 `manifest.json` 与由 `scripts/make-package.py` 生成的三个 zip），`models-v0.1.0.0`、`models-v0.2.0.0` 中均为 0.1.0.0 的旧布局包，三个标签此后都已删除；A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`，提供四个 0.1.0.0 的包与一份列出四者的 `manifest.json`。
+**得失**：删除类别层（`AnalysisContrib`、`AnalysisExtension`、`AnalysisProviderPlugin`、 `linkAnalysisCategory()` 与静态注册、`checkRuntimeOptions`）后，宿主无须为链接器保留锚点，也无须另配一条类别路径；包只依赖 Runtime Level 1 的内置类别，结构与 wolf 的 G2P/S2P 相同。分析器也因此可以被其他模块 import。`test_AnalysisContrib` 断言链接 otter 不注册任何类别。代价是接口改名、包布局从 `analyzers/*/analysis.json` 改为 `inferences/*/inference.json`，当时三个包升级到 0.2.0.0 重新发布（历史），旧布局包在当前 otter 下不再能够载入。发布标签 `models-v0.3.0.0` 曾提供这三个 0.2.0.0 包（一份 `manifest.json` 与由 `scripts/make-package.py` 生成的三个 zip），`models-v0.1.0.0`、`models-v0.2.0.0` 中均为 0.1.0.0 的旧布局包，三个标签此后都已删除；A31 起包版本回到 0.1.0.0 并发布为 `models-v0.1`（历史，四个 0.1.0.0 的包与一份列出四者的 `manifest.json`），现行发布为 `models-v0.5`，提供六个 0.5.0.0 的包与一份列出六者的 `manifest.json`。
 
 ### A27 — 语言代码的 ISO 639-3 校验、对齐语言的 scheme 与音素表、默认值的契约归属
 
@@ -904,7 +904,7 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 - linter 与加载器对齐，原则是「加载器拒绝的声明，linter 必须拒绝」：补齐变体事实（rmvpe 16000 Hz / 0.01 s、 game 44100 Hz、三个变体均为单声道）、hfa 的 `configuration.languages` 必填、`config.json` 的 `hop_size` 与 `vocab.json` 的三个必需键、`silenceLabel` 必须声明且是词表的类、game 的 `timestep > 0` 与 `scheduleStart ∈ [0, 1]`、整数上界 2^31−1、包 id 与贡献 id 的文法、版本号各段不超过 int，以及写给本包分析器的 `imports[].options` 非空即拒绝；相对路径中的 `\` 按 `/` 解析。版本文法与加载器一致，为 1 至 4 段，不要求四段（已发布的包使用四段，但加载器不作要求）。自测逐条覆盖上述拒绝规则，并断言键表与 `docs/schemas` 一致；三份 exports JSON Schema 为 `sampleRate`、`channelCount` 与整数旋钮补上与读取器一致的上界。 `make-package.py` 改用 linter 的 JSON 读取器与 `MODEL_KEYS`，分块写入，不再因文件名相同而使伴随文件相互覆盖；同一输入两次打包的结果逐字节一致。
 - `AnalysisTask<Input, Result>` 的通用线程与状态逻辑由 `srt::ITask` 统一提供。`otter::AnalysisTaskBase` 只保留载荷身份验证、`AnalysisError::Cancelled` 分类和异常/worker 错误映射；模板负责 typed body、结果转换和 typed callback。`startWorker()` 仍可覆盖以测试建线程失败。三个分析契约与所有提供者共享同一套 claim、callback、等待和 active-only stop 语义。
 - 三个 ONNX 提供者重复的会话外壳（stop / wait 转发、取消翻译、驱动获取与会话创建、模型调用与输出检查、 `readFloats`、路径读取、波形张量、插件守卫）移入私有静态库 `otter_onnx_support`（今为 `onnxutil`，见 A33）；插件的 CMake 目标由函数 `otter_add_interpreter_plugin` 声明，桩插件改名为 `otterstub`（A33 起为测试里的静态插件）。桩实现 Align 契约，使 Align 读取器在不含 dsinfer 的构建中也有测试覆盖。
-- 以上改动不改变当时三个出厂包的声明（历史）：随 `models-v0.3.0.0` 发布的 `otter-rmvpe`、`otter-game`、`otter-hfa` 照常载入，版本保持 0.2.0.0；A31 起包版本回到 0.1.0.0，现行发布为 `models-v0.1`，包集合以 [Packages.md](Packages.md) 为准。
+- 以上改动不改变当时三个出厂包的声明（历史）：随 `models-v0.3.0.0` 发布的 `otter-rmvpe`、`otter-game`、`otter-hfa` 照常载入，版本保持 0.2.0.0；A31 起包版本回到 0.1.0.0 并发布为 `models-v0.1`（历史），现行发布为 `models-v0.5`，六个包均为 0.5.0.0，包集合以 [Packages.md](Packages.md) 为准。
 
 **依据**：
 - 读取器是库与插件之间的实现细节，此前却随包安装，并作为导出符号出现在共享库中，宿主因此可能依赖一个从未承诺的接口。读取器是无状态的纯函数，每个模块各持一份不会引入重复的进程级状态，因此可以静态链接并完全隐藏，无须维护一个「内部导出」的符号面。wolf 同样不安装 `wolf/Support`。
@@ -987,6 +987,26 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 
 2026-11-17：公开契约使用 ContribContract 对象统一 interface 与 level，类型名去掉命名空间已表达的前缀。Exports、ImportOptions、RuntimeOptions 不接收 variant，配置仍保存完整 ContribContractTriplet。契约解析函数不再接收 variant。输入与结果通过静态 Contract 引用向 AnalysisTask 提供身份。插件内部 Triplet 保存具体实现身份，库与插件及宿主须配套重建。实现与迁移说明见 [ContractApiMigration.md](codex/ContractApiMigration.md)。
 
+### A35 — 六个出厂包统一到 0.5.0.0
+
+**决策**：`key` 与 `tempo` 不再折回旧版本，六个出厂包与库一起采用 `0.5.0.0`，以新标签 `models-v0.5` 发布。`models-v0.4` 与 `models-v0.1` 保持历史内容，`ved` 仍不发布。`CMakeLists.txt` 的 `project(... VERSION ...)` 仍是版本唯一来源，`make-package.py` 与声明 lint 从该值核对包版本并推导标签。
+
+**依据**：`models-v0.4` 的 `key` 与 `tempo` 已以 `0.4.0.0` 发布，继续发布低于该版本的包会使依赖区间无法表达，也会让同一批次的六个包处于不同版本。统一到高于已发布最高批次的版本后，一个标签只对应一个包版本，消费方可以按固定规则选择批次。
+
+**代价（已接受）**：六个包必须一次性重发，已发布的 `models-v0.4` 与 `models-v0.1` 资产保留但不更新。
+
+**来源**：用户确认。
+
+### A36 — ggml 提供者声明协议版本并核对模型元数据
+
+**决策**：`game-ggml` 与 `tifa-ggml` 的 `configuration` 接受 `protocolVersion`，当前只支持整数 `1`。省略时按 `1` 读取，其他类型或其他版本在装载期以 `InvalidFormat` 拒绝。创建分析器时，提供者读取 GGUF 的元数据，并在引擎发布目录带 `config.json` 时一并读取，核对声明的采样率、hop、语言映射、音素表与时间步。
+
+**依据**：外部引擎二进制不归本仓库修改，声明可以谎报模型协议或模型文件可以来自另一份导出。把协议版本与元数据核对放在创建分析器之前，可以让错误在启动引擎前暴露，避免得到速度、语言或音高含义错误的结果。
+
+**代价（已接受）**：`protocolVersion` 为声明级新键，旧声明不必改写。GGUF 读取器只解析文件头与 metadata，不依赖 ggml 库。
+
+**来源**：用户确认。
+
 ## 9.5 联合审计（实施后）
 
 实施完成后，对 otter、synthrt 与 wolf 三层进行了联合审计，审计维度为稳定性、向后兼容、规范符合度与并行安全。synthrt 与 wolf 无新发现。otter 发现七项问题，均已修复，且每项都补充了能复现原缺陷的用例。
@@ -1013,7 +1033,7 @@ X1、X2、X6 的共同原因是两个提供者各自实现同一套校验，实�
 | **M4** | `game` 提供者，补回 `dur2bd` | **完成**。`test_GameInterpreter`，含对齐路径 |
 | **M5** | 打包 lint 与模型 fixture | **完成**。`scripts/check-declarations.py`、`scripts/make-model-fixtures.py`、`scripts/make-package.py` |
 | **M6** | lite 接入 | **完成**。L1 至 L6 六个阶段全部实现，见 [LiteIntegration.md](LiteIntegration.md) |
-| **M7** | `Align` 契约与 `hfa` 提供者 | **完成**。契约头、提供者、fixture 用例与打包脚本均已实现；0.1.0.0 版 hfa 包曾随 [models-v0.2.0.0](https://github.com/diffscope/otter/releases/tag/models-v0.2.0.0) 发布，其后的 0.2.0.0 版曾由 `models-v0.3.0.0` 提供（历史，两个标签均已删除）；A31 起版本回到 0.1.0.0，现行发布为 `models-v0.1`；实测与决策见 [plans/HfaAlign.md](plans/HfaAlign.md) |
+| **M7** | `Align` 契约与 `hfa` 提供者 | **完成**。契约头、提供者、fixture 用例与打包脚本均已实现；0.1.0.0 版 hfa 包曾随 [models-v0.2.0.0](https://github.com/diffscope/otter/releases/tag/models-v0.2.0.0) 发布，其后的 0.2.0.0 版曾由 `models-v0.3.0.0` 提供（历史，两个标签均已删除）；A31 起版本回到 0.1.0.0 并发布为 `models-v0.1`（历史），现行发布为 `models-v0.5`，六个包均为 0.5.0.0。实测与决策见 [plans/HfaAlign.md](plans/HfaAlign.md) |
 | **M8** | `tifa` 提供者 | **完成**（P5 诊断指标与 P6 完整 G2P 按 D2/D3 缓办，属分期决策而非漏做）。声明、插件（五张图各一会话、加载期互检）、候选打分路径、帧解码与时间轴均已落地，`test_TifaInterpreter` 随夹具一起通过。**实测门禁：宿主调用形态（逐 take）下与参考逐边界一致**；batch-8 口径的差异归因于参考自身对批组成敏感（不是移植缺陷）。两种口径的读数、口径裁决与迁移记录见 [plans/TifaAlign.md](plans/TifaAlign.md) §11.10–§11.11 |
 
 ### 测试集
@@ -1044,7 +1064,7 @@ X1、X2、X6 的共同原因是两个提供者各自实现同一套校验，实�
 - **TIFA**：四门语言均通过等价门禁——11 条真实素材 + 31 条合成素材共 42 条，对参考实现音素与词标签序列逐个相等、**逐边界零差异**（判据用宿主的调用形态：一次一个 span）。口径裁决与读数见 [plans/TifaAlign.md](plans/TifaAlign.md) §11.10–§11.11。
 
 **未验证**：
-- RMVPE 的数值。权重随 rmvpe 包发布（现行版为随 `models-v0.1` 发布的 0.1.0.0 版；此前的 0.2.0.0 版在 `models-v0.3.0.0` 中，该标签已删除），但未与参考实现进行数值比对；相关用例在缺少 fixture 时报告跳过，而不是报告通过。
+- RMVPE 的数值。权重随 rmvpe 包发布（现行版为随 `models-v0.5` 发布的 0.5.0.0 版，0.1.0.0 版曾随 `models-v0.1` 发布，0.2.0.0 版在 `models-v0.3.0.0` 中，该标签已删除），但未与参考实现进行数值比对；相关用例在缺少 fixture 时报告跳过，而不是报告通过。
 - HFA 的英语与日语词典。词典是数据而非代码，但缺少对应素材，无法验证；`merged_phoneme_groups` 路径按 C++ 参考实现的行为对齐，与 Python 版本不一致（见第 11 章）。
 - TIFA 的英语与粤语真实素材。真实录音只覆盖 `cmn`（5 条）与 `jpn`（6 条），`eng`/`yue` 的等价性由合成素材覆盖，尚无真实录音进场。四门语言共 42 条的读数见 [plans/TifaAlign.md](plans/TifaAlign.md) §11.11。
 

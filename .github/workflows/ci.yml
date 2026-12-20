@@ -60,7 +60,7 @@ jobs:
 
       - name: Install the Python build tools on macOS
         if: runner.os == 'MacOS'
-        # macOS belongs in this list because the model tests do: without onnx the four of them are
+        # macOS belongs in this list because the model tests do: without onnx the six of them are
         # registered as disabled while ctest still reports the run as green, which is the shrinkage
         # the "Require the model tests" step below exists to catch. Installing here fails in seconds
         # instead of after a full build.
@@ -137,7 +137,7 @@ jobs:
         run: |
           # The fixture generation and the script tests need the interpreter the packages were
           # installed into. The probe in CMake could find another one, and an interpreter without
-          # onnx disables the four model tests instead of failing them, so the interpreter is named
+          # onnx disables the six model tests instead of failing them, so the interpreter is named
           # here rather than left to the probe. The macOS job exports the one it installed into and
           # this takes it; the other jobs have a single interpreter and fall back to the path.
           PYTHON="${PYTHON:-$(command -v python3 || command -v python)}"
@@ -154,13 +154,13 @@ jobs:
         run: cmake --build build/cmake
 
       - name: Require the model tests
-        # An interpreter without onnx disables the four model tests rather than failing them, and
+        # An interpreter without onnx disables the six model tests rather than failing them, and
         # ctest then passes while none of them ran. They are required here, because a suite that
         # shrinks without a word is worse than one that fails.
         shell: bash
         run: |
           listed="$(ctest --test-dir build/cmake -N)"
-          for test in test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter test_TifaInterpreter; do
+          for test in test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter; do
             echo "$listed" | grep -qE "^[[:space:]]*Test +#[0-9]+: ${test}\$" || {
               echo "::error::${test} is not an enabled test, so an interpreter without onnx was found"
               exit 1

@@ -2,15 +2,16 @@ cmake_minimum_required(VERSION 3.19)
 
 # Version history. 0.1.0.0 carries the Level 1 contract surfaces, 0.2.0.0 moves Task
 # cancellation and callback semantics into the shared synthrt execution kernel, 0.3.0.0 renames
-# typed contract export payloads from Schema to Exports, and 0.4.0.0 moves the declaration
-# readers, the knob helpers, the analyzer factory and sample preparation onto their types.
+# typed contract export payloads from Schema to Exports, 0.4.0.0 moves the declaration
+# readers, the knob helpers, the analyzer factory and sample preparation onto their types, and
+# 0.5.0.0 establishes one unified batch after 0.4.0.0, with all six factory packages released at
+# the same version and key and tempo not folded back to an older one.
 # The version below is the one every factory package of the current release shares, and the
-# release tag derives from it. It reads 0.1.0.0, not the 0.4.0.0 that the key and tempo packages
-# were first released under: those two are folded back into a single 0.1.0.0 batch, whose six
-# packages go out as models-v0.1.
+# release tag derives from it. The tag drops trailing zero components, so 0.5.0.0 is published
+# as models-v0.5.
 # otter makes no ABI promise before 1.0. See README, Versioning and ABI.
 project(synthrt-otter
-    VERSION 0.1.0.0
+    VERSION 0.5.0.0
     LANGUAGES CXX
     DESCRIPTION "Orchestratable Transcription, Timing and Expression Runtime"
     HOMEPAGE_URL "https://github.com/diffscope/otter"

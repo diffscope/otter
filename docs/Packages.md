@@ -1,6 +1,6 @@
 # 包与出厂声明
 
-包是包声明加声明所引用的模型文件，出厂变体有七个：`rmvpe`、`game`、`hfa`、`tifa`、`tempo`、`key`、`ved`。本次发布只发六个，`ved` 不发：它的声明与模型都已就绪，但 otter 目前没有 `ved` 的解释器插件，包里没有能应答的模块，因此本次不发布它。**声明不入库**：本仓不含声明，只有装配与校验它们的脚本与文档，声明本身由打包时用 `--declarations <目录>` 指向打包机上的一份目录（一个变体一个子目录）。发布素材因此与本仓解耦——权重、词表与词典同样不入库：它们都是训练产物，各有自己的来源与再分发条件，与声明一起作为包发布即可，仓库的历史不必跟着模型走。`packages/` 已移出 git 跟踪（`git rm --cached` 加上 `.gitignore` 末尾的 `/packages/`）；本机若仍留着这一份，可以直接把它当作 `--declarations`。
+包是包声明加声明所引用的模型文件，出厂声明有七份：`rmvpe`、`game`、`hfa`、`tifa`、`tempo`、`key`、`ved`。现行发布 `models-v0.5` 只发六个包，`ved` 不发：它的声明与模型都已就绪，但 otter 目前没有 `ved` 的解释器插件，包里没有能应答的模块，因此不发布它。**声明不入库**：本仓不含声明，只有装配与校验它们的脚本与文档，声明本身由打包时用 `--declarations <目录>` 指向打包机上的一份目录（一个变体一个子目录）。发布素材因此与本仓解耦——权重、词表与词典同样不入库：它们都是训练产物，各有自己的来源与再分发条件，与声明一起作为包发布即可，仓库的历史不必跟着模型走。`packages/` 已移出 git 跟踪（`git rm --cached` 加上 `.gitignore` 末尾的 `/packages/`）；本机若仍留着这一份，可以直接把它当作 `--declarations`。
 
 | 声明子目录 | 契约 | 变体 | 模型（打包时复制） |
 | :-- | :-- | :-- | :-- |
@@ -10,11 +10,11 @@
 | `tifa/` | `org.openvpi.otter.inference.Align` | `tifa` | `spectrogram`、`model`、`prepare`、`score`、`select` 五个 ONNX（由上游导出器产出）及导出的 `config.json`、`vocabulary.json` 与四本词典（48 kHz） |
 | `tempo/` | `org.openvpi.otter.inference.Tempo` | `beatthis` | `model.onnx`（22.05 kHz，Beat This! small0 整图，MIT） |
 | `key/` | `org.openvpi.otter.inference.Key` | `k10` | `model.onnx`（由 `scripts/export-key-onnx.py` 从 K10 权重导出，MIT；只含网络尾（输入为 `log1p(|CQT|)` 的 192 个 bin，CQT 由 `otter::cqt` 按 librosa 语义计算），`configuration` 的 `labels` 给出 24 个输出类的含义） |
-| `ved/` | `org.openvpi.otter.inference.Align` | `ved` | `model.onnx` 及模型自带的 `config.json` 与 `vocabulary.json`（48 kHz，给已对齐的序列标注非语音事件），本次不发布 |
+| `ved/` | `org.openvpi.otter.inference.Align` | `ved` | `model.onnx` 及模型自带的 `config.json` 与 `vocabulary.json`（48 kHz，给已对齐的序列标注非语音事件），现行不发布 |
 
 `tempo` 与 `key` 是**分析整段音频**的契约，与前面五个逐段的契约不同：它们各自返回一个结果（曲速与拍点、调性与置信度），没有帧网格。两者的权重都可以再分发（MIT），因此包内随附各自的上游许可原文：`tempo` 的 MIT 版权人是 JKU 的 Institute of Computational Perception，`key` 的 MIT 版权人是 John Hurliman（K10 权重，由 `scripts/export-key-onnx.py` 导出，该脚本把检查点旁边的 `LICENSE` 原样放进包内）。上游检查点（`.pt`）只是导出脚本的输入，不进包也不入库。
 
-另有两个 ggml 变体 `game-ggml`（`Note`）与 `tifa-ggml`（`Align`），它们**不跑 ONNX 图，而是把引擎自己的 release 当包**：包内必须有引擎的可执行文件、GGUF 权重与引擎自带的 ggml 运行库，声明用 `configuration` 的 `cli`／`model`／`dictionaries` 指到它们。两者**不在 `models-v0.1` 里**，需要单独下载引擎归档（game.cpp 的 `game_ggml-<平台>-<后端>.oudep`、tifa.cpp 的 `tifa-cli-<平台>-<精度>.tar.gz`）；包里没有引擎文件时创建分析器直接失败（`cannot find the game/tifa CLI at <path>`），**不会回退到 ONNX 变体**。安装步骤、平台矩阵、运行代价与示例声明见 [GgmlProviders.md](GgmlProviders.md)。
+另有两个 ggml 变体 `game-ggml`（`Note`）与 `tifa-ggml`（`Align`），它们**不跑 ONNX 图，而是把引擎自己的 release 当包**：包内必须有引擎的可执行文件、GGUF 权重与引擎自带的 ggml 运行库，声明用 `configuration` 的 `cli`／`model`／`dictionaries` 指到它们。两者**不在 `models-v0.5` 里**，需要单独下载引擎归档（game.cpp 的 `game_ggml-<平台>-<后端>.oudep`、tifa.cpp 的 `tifa-cli-<平台>-<精度>.tar.gz`）；包里没有引擎文件时创建分析器直接失败（`cannot find the game/tifa CLI at <path>`），**不会回退到 ONNX 变体**。安装步骤、平台矩阵、运行代价与示例声明见 [GgmlProviders.md](GgmlProviders.md)。
 
 ## 包声明的形状
 
@@ -34,11 +34,19 @@
 - `exports`：契约面，宿主读取，形状由契约规定并发布为 JSON Schema（`docs/schemas/`）。每个变体都写 `sampleRate`、`channelCount` 与 `maxSegmentDuration`（Key 另有 `alternatives`），宿主据此准备音频并按上限切片；F0 另有 `interval`（帧间隔）；Note 与 Align 另有 `languages` 与 `defaultLanguage`（宿主语言的 ISO 639-3 代码，后者为未指定语言时的默认值）；Note 另有 `supportsKnownNotes`；Align 另有 `silenceLabel`，能自行检测非语音的变体（`hfa`）还写 `nonSpeechPhonemes` 与 `defaultNonSpeechPhonemes`。`knobs` 逐旋钮给出取值域与默认值，未列出的旋钮该模块不采用（`tifa` 未声明 `knobs`）。
 - `configuration`：变体私有，宿主不读取，解释器据此打开模型：模型文件在包内的相对路径与变体自己的参数（rmvpe 的 `model`；game 的五张图、`timestep` 与语言编号映射；hfa 的 `model`/`config`/`vocab` 与语言编号映射；tifa 的十一处路径与语言编号映射）。
 
-七个声明采用 `inferences/` 布局，`version` 与 `compatVersion` 取值一致，当前均为 `0.1.0.0`。这个值与库版本同源：版本在 `CMakeLists.txt` 的 `project(synthrt-otter VERSION 0.1.0.0)` 处声明一次，`make-package.py` 从那里读 `manifest.json` 的 `bundleVersion` 并打印本次发布的标签，声明 lint 用同一个值核对七个声明（漂移即报错），所以包声明的版本、批次版本与发布标签是同一个数的三种写法。`--bundle` 可以省略，给了就必须与项目版本相等，写版本 `0.1.0.0` 或写标签 `models-v0.1` 都算相等。发布标签名是该值去掉末尾的零分量得到的形式，因此 0.1.0.0 发布为 `models-v0.1`。
+七个声明采用 `inferences/` 布局，`version` 与 `compatVersion` 取值一致，当前均为 `0.5.0.0`。这个值与库版本同源：版本在 `CMakeLists.txt` 的 `project(synthrt-otter VERSION 0.5.0.0)` 处声明一次，`make-package.py` 从那里读 `manifest.json` 的 `bundleVersion` 并打印本次发布的标签，声明 lint 用同一个值核对七个声明（漂移即报错），所以包声明的版本、批次版本与发布标签是同一个数的三种写法。`--bundle` 可以省略，给了就必须与项目版本相等，写版本 `0.5.0.0` 或写标签 `models-v0.5` 都算相等。发布标签名是该值去掉末尾的零分量得到的形式，因此 0.5.0.0 发布为 `models-v0.5`。
 
-现行已发布两个 release。标签 `models-v0.4` 内含两个分析整段音频的包 `otter-key`、`otter-tempo`（版本 0.4.0.0）与一份列出两者的 `manifest.json`。标签 `models-v0.1` 内含四个逐段包 `otter-game`、`otter-hfa`、`otter-rmvpe`、`otter-tifa`（版本均为 0.1.0.0）与一份列出四者的 `manifest.json`。更早的 `models-v0.1.0.0`、`models-v0.2.0.0`、`models-v0.3.0.0` 均已删除。
+现行发布与历史发布如下：
 
-本次发布将把六个包统一到 `0.1.0.0` 后随标签 `models-v0.1` 发出：四个逐段包加上 `otter-key` 与 `otter-tempo` 两个整段分析包，`manifest.json` 列出六者。一次发布只装一个版本，因此 key 与 tempo 从 `0.4.0.0` 降版并入 `0.1.0.0`（取舍已确认），`models-v0.4` 里的那两个包不再单独维护。`ved` 不在本次发布之列。
+| 发布标签 | 状态 | 内容 |
+| :-- | :-- | :-- |
+| `models-v0.5` | 现行 | 六个包 `otter-game`、`otter-hfa`、`otter-key`、`otter-rmvpe`、`otter-tempo`、`otter-tifa`，版本均为 `0.5.0.0`，一份列出六者的 `manifest.json`。`ved` 不发布。 |
+| `models-v0.4` | 历史 | 两个分析整段音频的包 `otter-key`、`otter-tempo`，版本均为 `0.4.0.0`，一份列出两者的 `manifest.json`。标签内容保持原样。 |
+| `models-v0.1` | 历史 | 四个逐段包 `otter-game`、`otter-hfa`、`otter-rmvpe`、`otter-tifa`，版本均为 `0.1.0.0`，一份列出四者的 `manifest.json`。标签内容保持原样。 |
+
+更早的 `models-v0.1.0.0`、`models-v0.2.0.0`、`models-v0.3.0.0` 均已删除。
+
+版本按单调规则推进：新批次的版本高于已发布的最高批次版本，六个包始终与批次同版，`key` 与 `tempo` 不再折回旧版本。后续发布先提升 `CMakeLists.txt` 的 `project(... VERSION ...)`，再把七个声明同步到该版本，然后用新的发布标签发出完整 `manifest.json`，清单列出本次发布的全部包。已发布标签及其资产不可改写，`models-v0.4` 与 `models-v0.1` 保留原内容。发布标签由版本去掉末尾的零分量得到，因此新的版本使用新的标签。
 
 六个包都带 `LICENSE`。`game` 与 `tempo` 是 MIT，`key` 的权重来自 John Hurliman 的 K10（上游 MIT），`hfa` 与 `rmvpe` 是 Apache-2.0 全文，`tifa` 是 CC BY-NC-SA 4.0 全文。`hfa`、`rmvpe`、`tifa` 另带 `NOTICE`：前两者说明上游对权重本身没有给出条款，Apache-2.0 只覆盖随权重发布的推理代码，`tifa` 说明这份权重只许非商用，再分发或改编须沿用同一许可。
 
@@ -59,7 +67,7 @@ python3 scripts/make-package.py --variant hfa \
     --manifest build/packages/manifest.json
 ```
 
-`--declarations` 指向保存声明的目录（一个变体一个子目录；缺省指仓根下的 `packages/`，而该目录不入库）。`--models` 指向模型文件所在的目录。脚本先按文件在包内的路径查找，未找到时再按**文件名**查找；若包内两个文件同名，脚本拒绝按文件名查找，此时须按包的布局组织 `--models` 目录。同一平台上相同输入的两次打包结果逐字节一致（`scripts/test_make_package.py` 有此项断言）；zip 成员的创建系统字段已固定，压缩仍由 zlib 完成，因此跨平台的字节一致只在 zlib 版本相同时成立。产物写入 `--output`（默认 `build/packages`）：装配好的包目录、`otter-hfa-0.1.0.0.zip`，以及输出到标准输出的 manifest 片段；指定 `--manifest` 时，片段同时并入该文件。`--license` 用来在模型自带的归档里没有许可证时指定要放进包内的 `LICENSE`，`--bundle` 只声明本次发布的版本。
+`--declarations` 指向保存声明的目录（一个变体一个子目录；缺省指仓根下的 `packages/`，而该目录不入库）。`--models` 指向模型文件所在的目录。脚本先按文件在包内的路径查找，未找到时再按**文件名**查找；若包内两个文件同名，脚本拒绝按文件名查找，此时须按包的布局组织 `--models` 目录。同一平台上相同输入的两次打包结果逐字节一致（`scripts/test_make_package.py` 有此项断言）；zip 成员的创建系统字段已固定，压缩仍由 zlib 完成，因此跨平台的字节一致只在 zlib 版本相同时成立。产物写入 `--output`（默认 `build/packages`）：装配好的包目录、`otter-hfa-0.5.0.0.zip`，以及输出到标准输出的 manifest 片段；指定 `--manifest` 时，片段同时并入该文件。`--license` 用来在模型自带的归档里没有许可证时指定要放进包内的 `LICENSE`，`--bundle` 只声明本次发布的版本。
 
 `--models` 是**平铺**的一层：脚本按文件名找，再把文件放到声明写的相对位置上。`tifa` 的十一个文件（五张 ONNX、导出的 `config.json` 与 `vocabulary.json`、四本词典）因此要放在同一层，词典的目录层级由声明决定：
 

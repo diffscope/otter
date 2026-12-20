@@ -2,7 +2,7 @@
 #
 # otter promises no ABI stability before 1.0, so a host built against one version must not load
 # another. The ExactVersion strategy compares only the first three components, so a package built
-# as 0.1.0.0 answers find_package(synthrt-otter 0.1.0.1) with PACKAGE_VERSION_COMPATIBLE TRUE, and
+# as 0.5.0.0 answers find_package(synthrt-otter 0.5.0.1) with PACKAGE_VERSION_COMPATIBLE TRUE, and
 # the AnyNewerVersion default accepts every older version. This file compares every component:
 # both versions are padded with zeros to the longer of the two, and to four components when both
 # are shorter, then compared. A component that differs anywhere, including one past the fourth,
@@ -12,7 +12,7 @@
 
 set(PACKAGE_VERSION "@OTTER_INSTALL_VERSION@")
 
-if(NOT PACKAGE_FIND_VERSION)
+if(NOT DEFINED PACKAGE_FIND_VERSION OR "${PACKAGE_FIND_VERSION}" STREQUAL "")
     # No version was asked for, so there is nothing to compare against.
     set(PACKAGE_VERSION_COMPATIBLE TRUE)
     return()

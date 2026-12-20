@@ -110,7 +110,7 @@ def release_tag(version: str) -> str:
     """Returns the release tag of a version, which drops its trailing zero components.
 
     The tag names the release, and zero components at the end of a version add nothing to the name:
-    0.1.0.0 is published as models-v0.1, which is the form the documentation and the release notes
+    0.5.0.0 is published as models-v0.5, which is the form the documentation and the release notes
     use. A version of nothing but zeros keeps one component, because a tag without a number would
     name no version at all.
     """

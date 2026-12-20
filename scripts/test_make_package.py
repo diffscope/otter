@@ -6,6 +6,7 @@ python -m unittest discover -s scripts.
 """
 
 import importlib.util
+import io
 import json
 import shutil
 import subprocess
@@ -13,7 +14,9 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
@@ -41,19 +44,23 @@ class Assembly(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.root)
 
-    def declare(self, variant, declaration):
+    def declare(self, variant, declaration, version="1.0.0.0", compat_version="1.0.0.0"):
         package = self.declarations / variant
         directory = package / "inferences" / "x"
         directory.mkdir(parents=True)
-        (package / "desc.json").write_text(json.dumps({
-            "$version": "1.0", "id": f"test/{variant}", "version": "1.0.0.0",
-            "compatVersion": "1.0.0.0", "runtimeLevel": 1,
+        descriptor = {
+            "$version": "1.0", "id": f"test/{variant}", "version": version,
+            "runtimeLevel": 1,
             "contributions": {"inference": [{"id": "x", "path": "./inferences/x/inference.json"}]},
-        }), encoding="utf-8")
+        }
+        if compat_version is not None:
+            descriptor["compatVersion"] = compat_version
+        (package / "desc.json").write_text(json.dumps(descriptor), encoding="utf-8",
+                                            newline="\n")
         # A comment, which the JSON profile of the specification allows and a plain JSON reader
         # rejects.
         (directory / "inference.json").write_text(
-            "// the declaration\n" + json.dumps(declaration), encoding="utf-8")
+            "// the declaration\n" + json.dumps(declaration), encoding="utf-8", newline="\n")
 
     def test_the_same_inputs_give_the_same_bytes(self):
         self.declare("rmvpe", {
@@ -208,6 +215,35 @@ class Assembly(unittest.TestCase):
         self.assertIn(Path("b/dict.txt"), shipped)
         self.assertEqual((package / "a" / "dict.txt").read_text(encoding="utf-8"), "a")
         self.assertEqual((package / "b" / "dict.txt").read_text(encoding="utf-8"), "b")
+
+    def test_a_declaration_without_compat_version_completes(self):
+        # The package loader reads a missing compatVersion as the package version, so assembly
+        # states that version in the manifest and in the release fragment.
+        version = packager.project_version()
+        self.declare("rmvpe", {
+            "interface": F0, "level": 1, "variant": "rmvpe", "name": "r",
+            "exports": {"sampleRate": 16000, "interval": 0.01},
+            "configuration": {"model": "../../rmvpe.onnx"},
+        }, version=version, compat_version=None)
+        (self.models / "rmvpe.onnx").write_bytes(b"weights")
+        output = self.root / "without-compat"
+        output.mkdir()
+        manifest = self.root / "manifest.json"
+        arguments = ["make-package.py", "--declarations", str(self.declarations),
+                     "--variant", "rmvpe", "--models", str(self.models),
+                     "--output", str(output), "--manifest", str(manifest)]
+        with redirect_stdout(io.StringIO()):
+            with mock.patch.object(sys, "argv", arguments):
+                self.assertEqual(packager.main(), 0)
+        shipped = json.loads((output / "test-rmvpe" / "desc.json").read_text(encoding="utf-8"))
+        self.assertEqual(shipped["version"], version)
+        self.assertEqual(shipped["compatVersion"], version)
+        release = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(release["bundleVersion"], version)
+        entry = release["packages"][0]
+        self.assertEqual(entry["id"], "test/rmvpe")
+        self.assertEqual(entry["version"], version)
+        self.assertEqual(entry["compatVersion"], version)
 
 
 class Merge(unittest.TestCase):

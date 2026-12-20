@@ -19,7 +19,7 @@
 #                                packages. Required, because the script exists to write something.
 #   DOTTER_FETCH_VARIANTS        variants to fetch, separated by semicolons or commas, or the word
 #                                all. An empty value lists the packages and fetches nothing.
-#   DOTTER_FETCH_TAG             release tag (default: models-v0.1)
+#   DOTTER_FETCH_TAG             release tag (default: models-v0.5)
 #   DOTTER_FETCH_REPOSITORY      owner/name of the repository holding the release. The project's
 #                                homepage is the default.
 #   DOTTER_FETCH_BASE_URL        where the assets are read from. Defaults to the download URL of
@@ -64,7 +64,7 @@ if("${DOTTER_FETCH_OUTPUT}" STREQUAL "")
         "variable DOTTER_FETCH_OUTPUT, for example\n"
         "    cmake -DOTTER_FETCH_OUTPUT:PATH=build/models -DOTTER_FETCH_VARIANTS:STRING=hfa -P ${CMAKE_CURRENT_LIST_FILE}")
 endif()
-_otter_fetch_setting(DOTTER_FETCH_TAG "models-v0.1")
+_otter_fetch_setting(DOTTER_FETCH_TAG "models-v0.5")
 _otter_fetch_setting(DOTTER_FETCH_REPOSITORY "diffscope/otter")
 _otter_fetch_setting(DOTTER_FETCH_VARIANTS "")
 _otter_fetch_setting(DOTTER_FETCH_MANIFEST "")

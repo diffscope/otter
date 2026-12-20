@@ -348,7 +348,7 @@ otter 的进度在每次执行内从 0 到 1。lite 将其折算进「当前片 
 
 **GAME 已验证。** GAME 1.0.3 small 模型打包为 `otter/game`，三个合成音 A3 / C4 / E4 转录为 MIDI 57 / 60 / 64，边界位置、时长与占空比均与输入吻合。
 
-打包形状如下，为 `otter-game` 0.1.0.0 包中实际发布的声明（`inferences/note/inference.json`，随 models-v0.1 发布）。与方案期草案相比有两处修改：填写了 `maxSegmentDuration`，因为缺省上限会使宿主只能猜测；语言表只保留宿主词汇，模型编号移入 `configuration`。
+打包形状如下，为 `otter-game` 0.5.0.0 包中实际发布的声明（`inferences/note/inference.json`，随 models-v0.5 发布）。与方案期草案相比有两处修改：填写了 `maxSegmentDuration`，因为缺省上限会使宿主只能猜测；语言表只保留宿主词汇，模型编号移入 `configuration`。
 
 ```json
 { "interface": "org.openvpi.otter.inference.Note", "level": 1, "variant": "game",
@@ -369,7 +369,7 @@ otter 的进度在每次执行内从 0 到 1。lite 将其折算进「当前片 
     "languages": { "eng": 1, "jpn": 2, "yue": 3, "cmn": 4 } } }
 ```
 
-`configuration` 的路径以 `../../` 开头：模型位于包根，声明位于 `inferences/note/` 下，而规范 2.4 规定相对路径以**声明文件所在目录**为基准。**RMVPE 已按相同形状打包**，0.1.0.0 包随 models-v0.1 发布，数值验证尚未进行。
+`configuration` 的路径以 `../../` 开头：模型位于包根，声明位于 `inferences/note/` 下，而规范 2.4 规定相对路径以**声明文件所在目录**为基准。**RMVPE 已按相同形状打包**，0.5.0.0 包随 models-v0.5 发布，数值验证尚未进行。
 
 **验证中修正的两处实现**：真实导出模型的 `t` 是**批次维**，采样循环位于模型外部；解释器原先将整条 schedule 一次传入，任何真实模型都无法运行。此外，三个旋钮是标量，`presence` 输出是布尔值。fixture 原先按解释器的假设声明形状，因此测试始终通过而未能发现这些问题。
 

@@ -29,7 +29,7 @@ one of them.
 
 The version of a release is the version of the project, so it is not an argument: ``--bundle``
 accepts that value or the release tag of it and refuses anything else. The release tag of a version
-drops its trailing zero components, which is how 0.1.0.0 is published as ``models-v0.1``, and the
+drops its trailing zero components, which is how 0.5.0.0 is published as ``models-v0.5``, and the
 script prints the tag of the release it assembled. The version is read when a package is assembled
 rather than at entry, so a tree that holds nothing but these scripts still shows its usage.
 
@@ -249,7 +249,9 @@ def complete_metadata(directory: Path, desc: dict, project: dict) -> dict:
     readme the package carries. A declaration that states another publisher or another website is
     refused rather than quietly overwritten, because the shipped manifest has to be the one the
     project describes. A description is the package's own text when the declaration states one, so
-    the description of the project only fills in a declaration that states none.
+    the description of the project only fills in a declaration that states none. A declaration that
+    omits ``compatVersion`` declares compatibility with its own version, as the package loader
+    reads it, so the shipped manifest states that version.
 
     :param directory: the assembled package directory, whose documents settle the path fields.
     :param desc: the declaration as read.
@@ -268,6 +270,9 @@ def complete_metadata(directory: Path, desc: dict, project: dict) -> dict:
                              f"project it is assembled from states {derived[field]!r}")
     if desc.get("description") is None and project.get("description"):
         derived["description"] = project["description"]
+    # A package without compatVersion is compatible with its own version, as the loader reads it.
+    if "compatVersion" not in desc and "version" in desc:
+        derived["compatVersion"] = desc["version"]
     for field, names in PACKAGE_DOCUMENTS:
         stated = desc.get(field)
         if isinstance(stated, str):
@@ -519,7 +524,7 @@ def main() -> int:
                         help="merge the fragment into this manifest, creating it if absent")
     parser.add_argument("--bundle",
                         help="the version of the release, either as the version the project "
-                             "declares or as the release tag of it (models-v0.1 for 0.1.0.0); "
+                             "declares or as the release tag of it (models-v0.5 for 0.5.0.0); "
                              "stating it here only says what it has to be")
     args = parser.parse_args()
 
