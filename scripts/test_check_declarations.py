@@ -124,6 +124,18 @@ TIFA_CONFIG_JSON = {
 
 TIFA_VOCABULARY_JSON = {"symbols": {"AP": 3, "zh/a": 4, "zh/b": 5}}
 
+KEY_EXPORTS = {"sampleRate": 22050, "channelCount": 1}
+
+KEY_CONFIGURATION = {
+    "model": "./key.onnx",
+    "hop": 4096,
+    "labels": ["C/major", "C/minor", "G/major", "G/minor"],
+}
+
+TEMPO_EXPORTS = {"sampleRate": 22050, "channelCount": 1}
+
+TEMPO_CONFIGURATION = {"model": "./tempo.onnx"}
+
 
 class Packages(unittest.TestCase):
     def setUp(self):
@@ -133,7 +145,7 @@ class Packages(unittest.TestCase):
         shutil.rmtree(self.root)
 
     def write(self, name, interface, variant, exports, configuration, contribution="f0",
-              desc=None):
+              desc=None, imports=None, omit=()):
         package = self.root / name
         directory = package / "inferences" / contribution
         directory.mkdir(parents=True)
@@ -148,18 +160,23 @@ class Packages(unittest.TestCase):
             },
         }
         manifest.update(desc or {})
+        for key in omit:
+            manifest.pop(key, None)
         # The declarations are written with LF line endings, which the lint requires: write_bytes
         # writes the encoded bytes without the line-ending translation that text mode applies, so
         # a fixture with CRLF line endings would be rejected for a reason the case does not test.
         (package / "desc.json").write_bytes(json.dumps(manifest).encode("utf-8"))
-        (directory / "inference.json").write_bytes(json.dumps({
+        declaration = {
             "interface": interface,
             "level": 1,
             "variant": variant,
             "name": name,
             "exports": exports,
             "configuration": configuration,
-        }).encode("utf-8"))
+        }
+        if imports is not None:
+            declaration["imports"] = imports
+        (directory / "inference.json").write_bytes(json.dumps(declaration).encode("utf-8"))
         # The lint requires every path named by a configuration to exist and be non-empty.
         for key, value in configuration.items():
             if isinstance(value, str) and value.endswith(".onnx"):
@@ -278,15 +295,243 @@ class Packages(unittest.TestCase):
         game = self.write("game", lint.NOTE, "game", NOTE_EXPORTS, NOTE_CONFIGURATION, "note")
         hfa = self.write_align("hfa")
         tifa = self.write_tifa("tifa")
-        for package in (rmvpe, game, hfa, tifa):
+        key = self.write("key", lint.KEY, "k10", KEY_EXPORTS, KEY_CONFIGURATION, "key")
+        tempo = self.write("tempo", lint.TEMPO, "beatthis", TEMPO_EXPORTS, TEMPO_CONFIGURATION,
+                           "tempo")
+        for package in (rmvpe, game, hfa, tifa, key, tempo):
             report = self.check(package)
             self.assertEqual((report.errors, report.warnings), (0, 0), package.name)
+
+    def test_descriptor_carries_the_loader_version_and_runtime_level(self):
+        cases = {
+            "missing-format": ({"omit": ("$version",)}, "$version"),
+            "wrong-format": ({"desc": {"$version": "2.0"}}, "$version"),
+            "malformed-format": ({"desc": {"$version": "1.0.0.0.0"}}, "$version"),
+            "missing-runtime": ({"omit": ("runtimeLevel",)}, "runtimeLevel"),
+            "zero-runtime": ({"desc": {"runtimeLevel": 0}}, "runtimeLevel"),
+            "newer-runtime": ({"desc": {"runtimeLevel": 2}}, "runtimeLevel"),
+            "bool-runtime": ({"desc": {"runtimeLevel": True}}, "runtimeLevel"),
+        }
+        for name, (options, expected) in cases.items():
+            with self.subTest(name):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    report = self.check(self.write(
+                        name, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"}, **options))
+                self.assertGreater(report.errors, 0, name)
+                self.assertIn(expected, output.getvalue(), name)
+
+    def test_dependencies_follow_the_loader(self):
+        good = self.write("depgood", lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                          desc={"dependencies": [{"id": "otter/dep", "version": "1.0.0.0"}]})
+        self.assertEqual(self.check(good).errors, 0)
+
+        cases = {
+            "shape": {"dependencies": {}},
+            "entry": {"dependencies": ["otter/dep"]},
+            "unknown": {"dependencies": [{"id": "otter/dep", "version": "1.0.0.0",
+                                          "tree": True}]},
+            "id": {"dependencies": [{"id": "bad id", "version": "1.0.0.0"}]},
+            "version": {"dependencies": [{"id": "otter/dep", "version": "1.02"}]},
+            "version-large": {"dependencies": [{"id": "otter/dep",
+                                                "version": "3000000000.0"}]},
+            "duplicate": {"dependencies": [{"id": "otter/dep", "version": "1.0.0.0"},
+                                           {"id": "otter/dep", "version": "1.0.1.0"}]},
+            "self": {"dependencies": [{"id": "test/depself", "version": "1.0.0.0"}]},
+        }
+        for name, desc in cases.items():
+            with self.subTest(name):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    report = self.check(self.write(
+                        "dep" + name.replace("-", ""), lint.F0, "rmvpe", F0_EXPORTS,
+                        {"model": "./m.onnx"}, desc=desc))
+                self.assertGreater(report.errors, 0, (name, output.getvalue()))
+
+    def test_imports_must_reference_declared_dependencies(self):
+        def importing(name, ref, desc=None):
+            return self.write(
+                name, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                imports=[{"role": "analysis/reference", "ref": ref}], desc=desc)
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            report = self.check(importing("undeclared", "other/plugin:inference/f0"))
+        self.assertGreater(report.errors, 0)
+        self.assertIn("other/plugin", output.getvalue())
+        self.assertIn("dependencies", output.getvalue())
+
+        declared = importing(
+            "declared", "other/plugin:inference/f0",
+            desc={"dependencies": [{"id": "other/plugin", "version": "1.0.0.0"}]})
+        self.assertEqual(self.check(declared).errors, 0)
+        local = importing("localref", ":inference/f0")
+        self.assertEqual(self.check(local).errors, 0)
+
+    def test_k10_configuration_values_match_the_runtime(self):
+        def refuses(name, configuration):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                report = self.check(self.write(name, lint.KEY, "k10", KEY_EXPORTS, configuration,
+                                               "key"))
+            self.assertGreater(report.errors, 0, (name, output.getvalue()))
+            return output.getvalue()
+
+        labels = {
+            "duplicate": ["C/major", "C/minor", "C/major"],
+            "tonic": ["H/major"],
+            "mode": ["C/dorian"],
+            "shape": ["C"],
+            "extra": ["C/major/extra"],
+            "empty": [""],
+        }
+        for name, entries in labels.items():
+            output = refuses("k10" + name, {"model": "./key.onnx", "labels": entries})
+            if name == "duplicate":
+                self.assertIn("C/major", output)
+        refuses("k10missinglabels", {"model": "./key.onnx"})
+        refuses("k10emptylabels", {"model": "./key.onnx", "labels": []})
+        refuses("k10notarray", {"model": "./key.onnx", "labels": "C/major"})
+        refuses("k10zero-hop", {"model": "./key.onnx", "labels": ["C/major"], "hop": 0})
+        refuses("k10float-hop", {"model": "./key.onnx", "labels": ["C/major"], "hop": 1.5})
+        refuses("k10large-hop", {"model": "./key.onnx", "labels": ["C/major"], "hop": 2**31})
+        accepted = self.write(
+            "k10accepted", lint.KEY, "k10", KEY_EXPORTS,
+            {"model": "./key.onnx", "labels": ["C/major", "C#/minor"]}, "key")
+        report = self.check(accepted)
+        self.assertEqual((report.errors, report.warnings), (0, 0))
+
+    def test_beatthis_configuration_values_match_the_runtime(self):
+        def refuses(name, configuration):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                report = self.check(self.write(name, lint.TEMPO, "beatthis", TEMPO_EXPORTS,
+                                               configuration, "tempo"))
+            self.assertGreater(report.errors, 0, (name, output.getvalue()))
+
+        cases = {
+            "frames-default-border": {"model": "./tempo.onnx", "border": 750},
+            "frames-border": {"model": "./tempo.onnx", "frames": 10, "border": 5},
+            "border-default-frames": {"model": "./tempo.onnx", "frames": 12},
+            "reflect-large": {"model": "./tempo.onnx", "reflectPad": lint.INT_MAX // 4 + 1},
+            "reflect-max": {"model": "./tempo.onnx", "reflectPad": lint.INT_MAX},
+            "counts-zero": {"model": "./tempo.onnx", "frames": 0},
+            "counts-type": {"model": "./tempo.onnx", "samples": "663000"},
+            "counts-large": {"model": "./tempo.onnx", "hop": 2**31},
+            "fps-zero": {"model": "./tempo.onnx", "fps": 0},
+            "fps-infinite": {"model": "./tempo.onnx", "fps": float("inf")},
+            "logit-nan": {"model": "./tempo.onnx", "minLogit": float("nan")},
+            "logit-string": {"model": "./tempo.onnx", "minLogit": "0"},
+        }
+        for name, configuration in cases.items():
+            with self.subTest(name):
+                refuses("beat" + name.replace("-", ""), configuration)
+        accepted = self.write(
+            "beataccepted", lint.TEMPO, "beatthis", TEMPO_EXPORTS,
+            {
+                "model": "./tempo.onnx",
+                "frames": 13,
+                "border": 6,
+                "reflectPad": lint.INT_MAX // 4,
+                "fps": 25,
+                "minLogit": -1.0,
+            },
+            "tempo")
+        report = self.check(accepted)
+        self.assertEqual((report.errors, report.warnings), (0, 0))
+
+    def test_tifa_model_files_are_checked_like_the_runtime(self):
+        def refuses(name, config_json=None, vocabulary=None, exports=None):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                report = self.check(self.write_tifa(
+                    name, exports=exports, config_json=config_json, vocabulary=vocabulary))
+            self.assertGreater(report.errors, 0, (name, output.getvalue()))
+
+        config = dict(TIFA_CONFIG_JSON)
+        del config["samplerate"]
+        refuses("tifonosrate", config_json=config)
+        config = dict(TIFA_CONFIG_JSON)
+        config["samplerate"] = 0
+        refuses("tifobadrate", config_json=config)
+        config = dict(TIFA_CONFIG_JSON)
+        config["timestep"] = 0
+        refuses("tifobadtimestep", config_json=config)
+        config = dict(TIFA_CONFIG_JSON)
+        config["num_mels"] = "80"
+        refuses("tifobadmels", config_json=config)
+        config = dict(TIFA_CONFIG_JSON)
+        config["vocab_size"] = 3
+        refuses("tifovocaboverflow", config_json=config)
+        refuses("tifoconfigobject", config_json=[1])
+        refuses("tifozerosymbol", vocabulary={"symbols": {"AP": 3, "zh/a": 0, "zh/b": 5}})
+        refuses("tifomissingsymbols", vocabulary={"other": {}})
+        refuses("tifosymbolsobject", vocabulary={"symbols": []})
+        refuses("tifovocabularyobject", vocabulary=[1])
+        exports = copy.deepcopy(TIFA_EXPORTS)
+        exports["nonSpeechPhonemes"] = ["AP"]
+        refuses("tifononspeech", exports=exports)
+        exports = copy.deepcopy(TIFA_EXPORTS)
+        exports["languages"][0]["scheme"] = "x-sampa"
+        refuses("tifoscheme", exports=exports)
+
+        config = dict(TIFA_CONFIG_JSON)
+        del config["timestep"]
+        report = self.check(self.write_tifa("tifofallback", config_json=config))
+        self.assertEqual((report.errors, report.warnings), (0, 0))
+
+    def test_hfa_model_files_are_checked_like_the_runtime(self):
+        for name, change in (
+            ("hfadictshape", lambda vocab: vocab.__setitem__("dictionaries", [])),
+            ("hfadictempty", lambda vocab: vocab["dictionaries"].__setitem__("zx", "")),
+            ("hfabigindex", lambda vocab: vocab["vocab"].__setitem__("zx/a", 2**31)),
+        ):
+            with self.subTest(name):
+                vocab = copy.deepcopy(ALIGN_VOCAB_JSON)
+                change(vocab)
+                report = self.check(self.write_align(name, vocab=vocab))
+                self.assertGreater(report.errors, 0, name)
 
     def test_tifa_exports_must_match_the_export(self):
         config = dict(TIFA_CONFIG_JSON)
         config["samplerate"] = 44100
         report = self.check(self.write_tifa("wrongrate", config_json=config))
         self.assertGreater(report.errors, 0)
+
+    def test_ggml_protocol_version_matches_the_runtime(self):
+        game_configuration = {
+            "cli": "./game_ggml_cli.exe",
+            "model": "./game.gguf",
+            "languages": {"zxx": 0},
+            "timestep": 0.01,
+        }
+        align_configuration = {
+            "cli": "./tifa_ggml_cli.exe",
+            "model": "./tifa.gguf",
+            "languages": {"zxx": "zx"},
+        }
+        game_exports = {key: value for key, value in NOTE_EXPORTS.items()
+                        if key != "supportsKnownNotes"}
+        for name, interface, variant, exports, configuration, contribution in [
+            ("game-ggml", lint.NOTE, "game-ggml", game_exports, game_configuration, "note"),
+            ("tifa-ggml", lint.ALIGN, "tifa-ggml", ALIGN_EXPORTS, align_configuration, "align"),
+        ]:
+            with self.subTest(name):
+                package = self.write(name, interface, variant, exports, configuration, contribution)
+                report = lint.Report()
+                lint.check_package(package, report, declarations_only=True, require_project=False)
+                self.assertEqual(report.errors, 0)
+                for index, value in enumerate((1, "1", True, 2, 0)):
+                    changed = dict(configuration, protocolVersion=value)
+                    package = self.write(f"{name}-{index}", interface, variant, exports, changed,
+                                         contribution)
+                    report = lint.Report()
+                    lint.check_package(package, report, declarations_only=True,
+                                       require_project=False)
+                    if index == 0:
+                        self.assertEqual(report.errors, 0)
+                    else:
+                        self.assertGreater(report.errors, 0)
 
     def test_tifa_language_needs_its_dictionary(self):
         configuration = dict(TIFA_CONFIGURATION)
@@ -574,6 +819,55 @@ class Packages(unittest.TestCase):
             "version-not-an-int": lambda n: self.write(
                 n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
                 desc={"version": "3000000000.0"}),
+            # PackageLoader gates: the manifest version and the runtime level.
+            "manifest-version-missing": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                omit=("$version",)),
+            "manifest-version-wrong": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"$version": "2.0"}),
+            "runtime-level-missing": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                omit=("runtimeLevel",)),
+            "runtime-level-zero": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"runtimeLevel": 0}),
+            "runtime-level-two": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"runtimeLevel": 2}),
+            # PackageLoader readDependency: shape, fields, duplicate ids and self dependency.
+            "dependency-shape": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"dependencies": {"id": "otter/dep", "version": "1.0.0.0"}}),
+            "dependency-unknown-field": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"dependencies": [{"id": "otter/dep", "version": "1.0.0.0",
+                                        "tree": True}]}),
+            "dependency-duplicate": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"dependencies": [{"id": "otter/dep", "version": "1.0.0.0"},
+                                       {"id": "otter/dep", "version": "1.0.0.1"}]}),
+            "dependency-self": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                desc={"dependencies": [{"id": "test/dependency-self",
+                                        "version": "1.0.0.0"}]}),
+            "import-undeclared": lambda n: self.write(
+                n, lint.F0, "rmvpe", F0_EXPORTS, {"model": "./m.onnx"},
+                imports=[{"role": "analysis/reference",
+                          "ref": "other/plugin:inference/f0"}]),
+            # K10 labels and the BeatThis chunk geometry.
+            "k10-duplicate-label": lambda n: self.write(
+                n, lint.KEY, "k10", KEY_EXPORTS,
+                dict(KEY_CONFIGURATION, labels=["C/major", "C/major"]), "key"),
+            "k10-bad-label": lambda n: self.write(
+                n, lint.KEY, "k10", KEY_EXPORTS,
+                dict(KEY_CONFIGURATION, labels=["C/dorian"]), "key"),
+            "beatthis-frames": lambda n: self.write(
+                n, lint.TEMPO, "beatthis", TEMPO_EXPORTS,
+                {"model": "./tempo.onnx", "frames": 10, "border": 5}, "tempo"),
+            "beatthis-reflect": lambda n: self.write(
+                n, lint.TEMPO, "beatthis", TEMPO_EXPORTS,
+                {"model": "./tempo.onnx", "reflectPad": lint.INT_MAX // 4 + 1}, "tempo"),
         }
         # The lint states the channel rule in the sentence the variant's interpreter gives, so the
         # copies are pinned together here: the three channel cases must report that wording.

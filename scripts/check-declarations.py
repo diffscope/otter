@@ -170,8 +170,8 @@ CONFIGURATION_KEYS = {
         "dictionaryCmn", "dictionaryYue", "dictionaryJpn", "dictionaryEng", "languages",
     },
     (ALIGN, "ved"): {"model", "config", "vocabulary"},
-    (NOTE, "game-ggml"): {"cli", "model", "languages", "timestep"},
-    (ALIGN, "tifa-ggml"): {"cli", "model", "dictionaries", "languages"},
+    (NOTE, "game-ggml"): {"cli", "model", "languages", "timestep", "protocolVersion"},
+    (ALIGN, "tifa-ggml"): {"cli", "model", "dictionaries", "languages", "protocolVersion"},
     (TEMPO, "beatthis"): {
         "model", "frames", "border", "samples", "hop", "reflectPad", "fps", "maxpoolWidth",
         "minLogit", "dedupWidth",
@@ -208,6 +208,36 @@ VARIANT_FACTS = {
 
 # The largest value the readers accept for an integer that they narrow to int.
 INT_MAX = 2**31 - 1
+
+# The largest integer that the JSON tree stores as an integer rather than as a double. The model
+# vocabularies are read without narrowing to int, so their values are compared against this bound.
+INT64_MAX = 2**63 - 1
+
+# The manifest version and runtime level that the synthrt loader supports.
+SUPPORTED_MANIFEST_VERSION = "1.0"
+SUPPORTED_RUNTIME_LEVEL = 1
+
+# The fields a dependency entry may carry. The loader rejects any other field.
+DEPENDENCY_KEYS = {"id", "version"}
+
+# The tonic spellings and modes that a k10 label accepts.
+K10_TONICS = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
+K10_MODES = {"major", "minor"}
+
+# The defaults of TempoPost.h for the beatthis keys that a declaration may omit. The effective
+# values are checked against each other after the declared values replace these defaults.
+BEATTHIS_DEFAULTS = {
+    "frames": 1500,
+    "border": 6,
+    "samples": 662083,
+    "hop": 441,
+    "reflectPad": 512,
+    "maxpoolWidth": 7,
+    "dedupWidth": 1,
+}
+
+# The schemes the tifa variant reads.
+TIFA_SCHEMES = {"pinyin", "jyutping", "romaji", "arpabet"}
 
 # The keys of an Align languages entry, mirroring docs/schemas/align-1-exports.schema.json.
 ALIGN_LANGUAGE_KEYS = {"language", "scheme", "lyrics", "phonemes"}
@@ -322,6 +352,27 @@ NO_PROJECT_WARNING = ("no CMakeLists.txt at or above this package declares a pro
 # The grammars synthrt's ContribLocator applies to a package id and to a contribution id.
 SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 PACKAGE_ID = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+DOTTED_ID = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+IMPORT_ROLE = re.compile(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*")
+
+
+def parse_locator(reference):
+    """Splits a contribution locator as ContribLocator::fromString does.
+
+    Returns (package_id, category, contribution), with an empty package id for a local reference,
+    or None when the reference does not match the locator grammar.
+    """
+    if not isinstance(reference, str) or reference.count(":") != 1:
+        return None
+    package_id, _, path = reference.partition(":")
+    if path.count("/") != 1:
+        return None
+    category, _, contribution = path.partition("/")
+    if package_id and not PACKAGE_ID.fullmatch(package_id):
+        return None
+    if not DOTTED_ID.fullmatch(category) or not SEGMENT.fullmatch(contribution):
+        return None
+    return package_id, category, contribution
 
 
 def well_formed_version(version: str) -> bool:
@@ -548,35 +599,105 @@ def check_variant_facts(where: str, interface: str, variant: str, exports: dict,
                             f"the exports declare none")
 
 
-def check_imports(where: str, imports, local: dict, report: Report) -> None:
-    """Checks the options of imports whose target is an analyzer of this package.
+def check_imports(where: str, imports, local: dict, dependencies: set, report: Report) -> None:
+    """Checks module imports against the package descriptor and the analysis contracts.
 
-    Level 1 analysis contracts define no import options, and the analyzer's interpreter rejects an
-    import that specifies any. Only a reference into this package can be resolved; a reference into
-    a dependency names a module outside the lint's input.
+    The loader parses every reference as a ContribLocator and rejects a non-local reference whose
+    package id is not declared in dependencies. Level 1 analysis contracts define no import
+    options, and the analyzer's interpreter rejects an import into this package that specifies
+    any.
     """
     if imports is None:
         return
     if not isinstance(imports, list):
         report.error(where, "imports must be an array")
         return
+    roles = set()
     for entry in imports:
         if not isinstance(entry, dict):
+            report.error(where, "each import must be an object")
             continue
+        role = entry.get("role")
+        if not (isinstance(role, str) and IMPORT_ROLE.fullmatch(role)):
+            report.error(where, f"the import role {role!r} must be valid segments separated by /")
+        elif role in roles:
+            report.error(where, f"imports contains the role {role} twice")
+        else:
+            roles.add(role)
         reference = entry.get("ref")
+        locator = parse_locator(reference)
+        if locator is None:
+            report.error(where, f"the import ref {reference!r} is not a valid contribution locator")
+            continue
+        package_id, category, identifier = locator
+        if package_id and package_id not in dependencies:
+            report.error(where, f"the import of {reference} references the package {package_id}, "
+                                f"which is not declared in dependencies")
         options = entry.get("options")
-        if not isinstance(reference, str) or not reference.startswith(":"):
+        if not package_id and category == CATEGORY and local.get(identifier) in KNOWN_INTERFACES:
+            if options is not None and options != {}:
+                report.error(where, f"the import of {reference} specifies options, but analysis "
+                                    f"contracts define no import options")
+
+
+def check_k10_configuration(where: str, configuration: dict, report: Report) -> None:
+    """Checks the k10 configuration values against the interpreter's readers."""
+    if "labels" not in configuration:
+        report.error(where, "the k10 configuration requires labels, one <tonic>/<mode> per class")
+    else:
+        labels = configuration["labels"]
+        if not isinstance(labels, list):
+            report.error(where, "the k10 labels must be an array")
+        elif not labels:
+            report.error(where, "the k10 configuration needs at least one label")
+        else:
+            seen = set()
+            for label in labels:
+                if not isinstance(label, str) or not label:
+                    report.error(where, f"each k10 label must be a non-empty string, not {label!r}")
+                    continue
+                tonic, separator, mode = label.partition("/")
+                if not separator or tonic not in K10_TONICS or mode not in K10_MODES:
+                    report.error(where, f"the k10 label {label!r} must be <tonic>/<major|minor>, "
+                                        f"with tonic one of C, C#, D, D#, E, F, F#, G, G#, A, A#, B")
+                    continue
+                if (tonic, mode) in seen:
+                    report.error(where, f"the k10 labels repeat {label}")
+                seen.add((tonic, mode))
+    if "hop" in configuration and not positive_int(configuration["hop"]):
+        report.error(where, f"the k10 hop must be a positive integer no larger than {INT_MAX}")
+
+
+def check_beatthis_configuration(where: str, configuration: dict, report: Report) -> None:
+    """Checks the beatthis configuration values against the interpreter and TempoPost.h."""
+    effective = {}
+    for key, default in BEATTHIS_DEFAULTS.items():
+        if key not in configuration:
+            effective[key] = default
             continue
-        category, _, identifier = reference[1:].partition("/")
-        if category != CATEGORY or local.get(identifier) not in KNOWN_INTERFACES:
-            continue
-        if options is not None and options != {}:
-            report.error(where, f"the import of {reference} specifies options, but analysis "
-                                f"contracts define no import options")
+        value = configuration[key]
+        if not positive_int(value):
+            report.error(where, f"the beatthis {key} must be a positive integer no larger than "
+                                f"{INT_MAX}")
+            effective[key] = None
+        else:
+            effective[key] = value
+    if "fps" in configuration and not positive_number(configuration["fps"]):
+        report.error(where, "the beatthis fps must be a finite number greater than zero")
+    if "minLogit" in configuration and not finite_number(configuration["minLogit"]):
+        report.error(where, "the beatthis minLogit must be a finite number")
+    frames, border = effective["frames"], effective["border"]
+    if isinstance(frames, int) and isinstance(border, int) and frames <= 2 * border:
+        report.error(where, f"the beatthis frames ({frames}) must be greater than twice border "
+                            f"({border})")
+    reflect = effective["reflectPad"]
+    if isinstance(reflect, int) and reflect > INT_MAX // 4:
+        report.error(where, f"the beatthis reflectPad ({reflect}) must be no larger than "
+                            f"{INT_MAX // 4}")
 
 
 def check_declaration(path: Path, report: Report, declarations_only: bool = False,
-                      local: dict = None) -> None:
+                      local: dict = None, dependencies=None) -> None:
     where = str(path)
     check_line_endings(path, report)
     try:
@@ -584,6 +705,11 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
     except (OSError, ValueError) as problem:
         report.error(where, f"cannot be read: {problem}")
         return
+    if not isinstance(declaration, dict):
+        report.error(where, "the declaration root must be an object")
+        return
+    if "$version" in declaration:
+        report.error(where, "a module declaration must not contain $version")
 
     interface = declaration.get("interface")
     variant = declaration.get("variant")
@@ -609,7 +735,7 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
 
     exports = check_exports(where, interface, declaration.get("exports"), report)
     check_variant_facts(where, interface, variant, exports, report)
-    check_imports(where, declaration.get("imports"), local or {}, report)
+    check_imports(where, declaration.get("imports"), local or {}, dependencies or set(), report)
 
     configuration = declaration.get("configuration")
     if not isinstance(configuration, dict):
@@ -619,6 +745,15 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
         if key not in CONFIGURATION_KEYS[(interface, variant)]:
             report.error(where, f"{key} is not a key the {variant} configuration reads; "
                                 f"the audio format and the knobs belong in exports")
+    if (interface, variant) == (KEY, "k10"):
+        check_k10_configuration(where, configuration, report)
+    elif (interface, variant) == (TEMPO, "beatthis"):
+        check_beatthis_configuration(where, configuration, report)
+    elif (interface, variant) in {(NOTE, "game-ggml"), (ALIGN, "tifa-ggml")}:
+        if "protocolVersion" in configuration:
+            version = configuration["protocolVersion"]
+            if not positive_int(version) or version != 1:
+                report.error(where, "protocolVersion must be the integer 1")
 
     for key in keys["required"]:
         if key not in configuration:
@@ -771,14 +906,24 @@ def check_hfa_align_declaration(where: str, path: Path, exports: dict, configura
         if not vocab["vocab"]:
             report.error(where, "the model's vocabulary is empty")
         for label, index in vocab["vocab"].items():
-            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
-                report.error(where, f"the vocabulary entry {label} must map to a non-negative integer")
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0 \
+                    or index > INT_MAX:
+                report.error(where, f"the vocabulary entry {label} must map to an integer from 0 "
+                                    f"to {INT_MAX}")
     for key in ("silent_phonemes", "non_lexical_phonemes"):
         if isinstance(vocab.get(key), list) and not all(isinstance(x, str) for x in vocab[key]):
             report.error(where, f"the model's {key} must contain only strings")
 
-    dictionaries = vocab.get("dictionaries")
-    dictionaries = dictionaries if isinstance(dictionaries, dict) else {}
+    if "dictionaries" in vocab:
+        dictionaries = vocab["dictionaries"]
+        if not isinstance(dictionaries, dict):
+            report.error(where, "the model's dictionaries must be an object")
+            dictionaries = {}
+    else:
+        dictionaries = {}
+    for code, name in dictionaries.items():
+        if not (isinstance(name, str) and name):
+            report.error(where, f"the dictionary of {code} must name a file")
     # The aligner loads a dictionary for each language the exports declare and for no other
     # language: a model code that the configuration maps for an undeclared language is never used.
     for language in declared_languages(ALIGN, exports):
@@ -859,15 +1004,43 @@ def check_tifa_align_declaration(where: str, path: Path, exports: dict, configur
     except (OSError, ValueError) as problem:
         report.error(where, f"cannot read the model's own files: {problem}")
         return
+    if not isinstance(model_config, dict):
+        report.error(where, "the model's config.json must contain a JSON object")
+        model_config = {}
+    if not isinstance(vocabulary, dict):
+        report.error(where, "the model's vocabulary.json must contain a JSON object")
+        vocabulary = {}
 
     rate = model_config.get("samplerate")
-    if isinstance(rate, int) and isinstance(exports.get("sampleRate"), int) \
-            and rate != exports["sampleRate"]:
+    if not positive_int(rate):
+        report.error(where, "the model's config.json requires a positive integer samplerate")
+    elif positive_int(exports.get("sampleRate")) and rate != exports["sampleRate"]:
         report.error(where, f"the exports declare {exports['sampleRate']} Hz but the model was "
                             f"exported at {rate} Hz")
+    if "timestep" in model_config and not positive_number(model_config["timestep"]):
+        report.error(where, "the model's config.json timestep must be a finite number greater "
+                            "than zero")
+    for key in ("num_mels", "vocab_size"):
+        if key in model_config and not positive_int(model_config[key]):
+            report.error(where, f"the model's config.json {key} must be a positive integer")
 
     symbols = vocabulary.get("symbols")
-    symbols = symbols if isinstance(symbols, dict) else {}
+    if not isinstance(symbols, dict):
+        report.error(where, "the model's vocabulary.json requires a symbols object")
+        symbols = {}
+    elif not symbols:
+        report.error(where, "the model's vocabulary is empty")
+    else:
+        for label, index in symbols.items():
+            if isinstance(index, bool) or not isinstance(index, int) \
+                    or not 0 < index <= INT64_MAX:
+                report.error(where, f"the vocabulary entry {label} must map to a positive integer")
+    classes = model_config.get("vocab_size")
+    if positive_int(classes):
+        for label, index in symbols.items():
+            if isinstance(index, int) and not isinstance(index, bool) and index >= classes:
+                report.error(where, f"the vocabulary entry {label} is numbered {index}, but the "
+                                    f"model's config.json scores {classes} classes")
     # A symbol with no language prefix belongs to no language in particular: this model uses them
     # for labels that stand outside the phoneme sets, and any language's result may carry them.
     shared = {label for label in symbols if "/" not in label}
@@ -879,6 +1052,10 @@ def check_tifa_align_declaration(where: str, path: Path, exports: dict, configur
         if not isinstance(entry, dict):
             continue
         language = entry.get("language")
+        scheme = entry.get("scheme")
+        if isinstance(scheme, str) and scheme not in TIFA_SCHEMES:
+            report.error(where, f"the tifa variant reads the schemes pinyin, jyutping, romaji "
+                                f"and arpabet, and the exports declare {scheme} for {language}")
         if language in languages_seen:
             report.error(where, f"the exports list {language} more than once")
         languages_seen.add(language)
@@ -917,10 +1094,10 @@ def check_tifa_align_declaration(where: str, path: Path, exports: dict, configur
             report.warn(where, f"the configuration carries {key} but the exports list no "
                                f"{language}")
 
-    for label in exports.get("nonSpeechPhonemes") or []:
-        if label not in shared:
-            report.error(where, f"the exports promise the non-speech phoneme {label}, which the "
-                                f"model vocabulary does not know")
+    non_speech = exports.get("nonSpeechPhonemes")
+    if isinstance(non_speech, list) and non_speech:
+        report.error(where, f"the tifa model detects no non-speech sound, so the exports cannot "
+                            f"promise the phoneme {non_speech[0]}")
 
     # The silence label is this variant's own spelling for a stretch of audio that carries no
     # token: the model has no silence symbol, so the label is checked against the phoneme sets
@@ -929,6 +1106,61 @@ def check_tifa_align_declaration(where: str, path: Path, exports: dict, configur
     if isinstance(label, str) and label in promised_anywhere:
         report.error(where, f"the exports name {label} as the silence label, which is also a "
                             f"phoneme of a language the exports list")
+
+
+def check_display_text(where: str, field: str, value, path: bool, report: Report) -> None:
+    """Checks a descriptor text field under the loader's readDisplayText rules."""
+    if isinstance(value, str):
+        if path and "\0" in value:
+            report.error(where, f"{field} path must not contain NUL")
+        return
+    if not isinstance(value, dict):
+        report.error(where, f"{field} must be a string or language map")
+        return
+    if not isinstance(value.get("_"), str):
+        report.error(where, f"{field} language map requires a string _ field")
+        return
+    for item in value.values():
+        if not isinstance(item, str):
+            report.error(where, f"{field} language map values must be strings")
+            return
+        if path and "\0" in item:
+            report.error(where, f"{field} path must not contain NUL")
+            return
+
+
+def check_dependencies(where: str, manifest: dict, package_id, report: Report) -> set:
+    """Checks the descriptor dependencies against the loader's readDependency rules."""
+    ids = set()
+    if "dependencies" not in manifest:
+        return ids
+    dependencies = manifest["dependencies"]
+    if not isinstance(dependencies, list):
+        report.error(where, "dependencies must be an array")
+        return ids
+    for entry in dependencies:
+        if not isinstance(entry, dict):
+            report.error(where, "each dependency must be an object")
+            continue
+        for key in entry:
+            if key not in DEPENDENCY_KEYS:
+                report.error(where, f"{key} is not a field of a dependency, which carries only "
+                                    f"id and version")
+        dependency_id = entry.get("id")
+        if not (isinstance(dependency_id, str) and PACKAGE_ID.fullmatch(dependency_id)):
+            report.error(where, f"the dependency id {dependency_id!r} must be segments of letters, "
+                                f"digits, _ and - separated by /")
+        else:
+            if dependency_id == package_id:
+                report.error(where, f"the package depends on itself ({dependency_id})")
+            if dependency_id in ids:
+                report.error(where, f"dependencies contains {dependency_id} twice")
+            ids.add(dependency_id)
+        dependency_version = entry.get("version")
+        if not well_formed_version(dependency_version):
+            report.error(where, "a dependency requires a version of one to four numbers without "
+                                "leading zeros")
+    return ids
 
 
 def check_package(root: Path, report: Report, declarations_only: bool = False,
@@ -953,11 +1185,40 @@ def check_package(root: Path, report: Report, declarations_only: bool = False,
     except (OSError, ValueError) as problem:
         report.error(str(desc), f"cannot be read: {problem}")
         return
+    if not isinstance(manifest, dict):
+        report.error(str(desc), "the declaration root must be an object")
+        return
+
+    if "$version" not in manifest:
+        report.error(str(desc), "requires a $version of 1.0")
+    elif not well_formed_version(manifest["$version"]):
+        report.error(str(desc), "$version must be a version of one to four numbers without "
+                                "leading zeros")
+    elif order(manifest["$version"], SUPPORTED_MANIFEST_VERSION) != 0:
+        report.error(str(desc), f"$version {manifest['$version']} is not the supported manifest "
+                                f"version {SUPPORTED_MANIFEST_VERSION}")
+    if "runtimeLevel" not in manifest:
+        report.error(str(desc), "requires a runtimeLevel")
+    elif not positive_int(manifest["runtimeLevel"]):
+        report.error(str(desc), f"runtimeLevel must be a positive integer no larger than {INT_MAX}")
+    elif manifest["runtimeLevel"] > SUPPORTED_RUNTIME_LEVEL:
+        report.error(str(desc), f"runtimeLevel {manifest['runtimeLevel']} requires a newer runtime, "
+                                f"but this loader supports {SUPPORTED_RUNTIME_LEVEL}")
+
+    for field in ("name", "vendor", "description"):
+        if field in manifest:
+            check_display_text(str(desc), field, manifest[field], False, report)
+    for field in ("readme", "license"):
+        if field in manifest:
+            check_display_text(str(desc), field, manifest[field], True, report)
+    if "url" in manifest and not isinstance(manifest["url"], str):
+        report.error(str(desc), "url must be a string")
 
     identifier = manifest.get("id")
     if not (isinstance(identifier, str) and PACKAGE_ID.fullmatch(identifier)):
         report.error(str(desc), f"the package id {identifier!r} must be segments of letters, "
                                 f"digits, _ and - separated by /")
+    dependencies = check_dependencies(str(desc), manifest, identifier, report)
 
     version = manifest.get("version")
     if not well_formed_version(version):
@@ -986,13 +1247,28 @@ def check_package(root: Path, report: Report, declarations_only: bool = False,
             report.error(str(desc), f"declares version {version} while the project it is built from "
                                     f"declares {project[1]}")
 
-    entries = manifest.get("contributions", {}).get(CATEGORY)
+    contributions = manifest.get("contributions", {})
+    if not isinstance(contributions, dict):
+        report.error(str(desc), "contributions must be an object")
+        return
+    for category, value in contributions.items():
+        if not DOTTED_ID.fullmatch(category):
+            report.error(str(desc), f"contributions contains an invalid category {category!r}")
+        elif not isinstance(value, list):
+            report.error(str(desc), f"the contribution category {category} must be an array")
+    entries = contributions.get(CATEGORY)
     if not entries:
         report.error(str(desc), "declares no inference modules")
+        return
+    if not isinstance(entries, list):
+        report.error(str(desc), f"the {CATEGORY} contribution category must be an array")
         return
     seen = set()
     declarations = []
     for entry in entries:
+        if not isinstance(entry, dict):
+            report.error(str(desc), "each contribution entry must be an object")
+            continue
         identifier = entry.get("id")
         if not identifier:
             report.error(str(desc), "a contribution entry has no id")
@@ -1005,8 +1281,11 @@ def check_package(root: Path, report: Report, declarations_only: bool = False,
             report.error(str(desc), f"two contributions share the id {identifier}")
         seen.add(identifier)
         relative = entry.get("path")
-        if not relative:
+        if not isinstance(relative, str) or not relative:
             report.error(str(desc), f"{identifier} has no declaration path")
+            continue
+        if "\0" in relative:
+            report.error(str(desc), f"{identifier} has a declaration path that contains NUL")
             continue
         declaration = resolve(root, relative)
         if not declaration.is_file():
@@ -1024,7 +1303,7 @@ def check_package(root: Path, report: Report, declarations_only: bool = False,
             interface = None
         local[identifier] = interface
     for identifier, declaration in declarations:
-        check_declaration(declaration, report, declarations_only, local)
+        check_declaration(declaration, report, declarations_only, local, dependencies)
 
 
 def packages_below(root: Path) -> list:
