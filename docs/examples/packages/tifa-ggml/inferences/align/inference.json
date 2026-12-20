@@ -266,6 +266,7 @@
             "yue": "yue",
             "jpn": "ja",
             "eng": "en"
-        }
+        },
+        "protocolVersion": 1
     }
 }

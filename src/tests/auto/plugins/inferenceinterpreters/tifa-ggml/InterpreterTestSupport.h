@@ -42,6 +42,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "TestSupport.h"
+#include "util/ggmlutil/GgufTestWriter.h"
 
 namespace AlignApi = otter::Api::Align::L1;
 namespace CommonApi = otter::Api::Common::L1;
@@ -100,6 +101,10 @@ namespace {
         "languages": {"cmn": "zh"}
     })";
 
+    /// The vocabulary the stand-in model carries: two zh phonemes and one shared symbol.
+    constexpr char VOCABULARY[] =
+        R"({"symbols": {"zh/a": 0, "zh/b": 1, "SP": 2}, "stop_symbols": ["SP"]})";
+
     template <class Expected>
     std::string why(const Expected &expected) {
         return expected ? std::string() : expected.error().toString();
@@ -142,9 +147,29 @@ namespace {
             std::filesystem::remove_all(root, ignored);
         }
 
+        /// Writes the metadata of the stand-in model whose facts the default declaration states.
+        otter::test::GgufTestFile defaultModel() const {
+            otter::test::GgufTestFile model;
+            model.setInt32("tifa.features.audio_sample_rate", RATE);
+            model.setInt32("tifa.features.hop_size", 480);
+            model.setString("tifa.vocab.json", VOCABULARY);
+            return model;
+        }
+
+        /// Writes \a model as the package's model file.
+        void writeModel(const otter::test::GgufTestFile &model) {
+            const auto path = modelFile();
+            std::filesystem::create_directories(path.parent_path());
+            BOOST_REQUIRE_MESSAGE(model.write(path), "cannot write " + path.string());
+        }
+
+        /// The model file the declaration resolves to.
+        std::filesystem::path modelFile() const {
+            return root / "package" / "inferences" / "align" / "models" / "tifa.gguf";
+        }
+
         /// Writes the declaration of a package whose engine, model and dictionaries live at the
-        /// given paths. The model file is created as a small file, because analyzer creation checks
-        /// that it exists and nothing else.
+        /// given paths. The stand-in model carries metadata matching the default declaration.
         void write(const std::string &cliPath = OTTER_TEST_FAKE_CLI,
                    const std::string &modelPath = "models/tifa.gguf",
                    const std::string &dictPath = "models", const std::string &exports = EXPORTS,
@@ -159,10 +184,6 @@ namespace {
             if (const auto at = wiring.find("\"models\""); at != std::string::npos) {
                 wiring.replace(at, std::strlen("\"models\""), "\"" + dictPath + "\"");
             }
-            // The stand-in model must exist where the declaration's relative path resolves: the
-            // directory of the declaration file, as spec 2.4 defines it, not the package root.
-            writeFile(root / "package" / "inferences" / "align" / "models" / "tifa.gguf",
-                      "a stand-in model");
             writeFile(root / "package" / "desc.json", R"({
                 "$version": "1.0",
                 "id": "otter/test-tifa-ggml",
@@ -183,6 +204,7 @@ namespace {
                           ",\n"
                           "    \"configuration\": " +
                           wiring + "\n}");
+            writeModel(defaultModel());
         }
 
         srt::ContribSpec *load() {

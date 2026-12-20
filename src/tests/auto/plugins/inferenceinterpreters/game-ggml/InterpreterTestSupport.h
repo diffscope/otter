@@ -43,6 +43,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "TestSupport.h"
+#include "util/ggmlutil/GgufTestWriter.h"
 
 namespace NoteApi = otter::Api::Note::L1;
 namespace CommonApi = otter::Api::Common::L1;
@@ -95,12 +96,19 @@ namespace {
         }
     })";
 
-    /// The configuration of the test package, numbering cmn as the model's language one.
+    /// The configuration of the test package, numbering cmn as four like the shipped model.
     constexpr char CONFIGURATION[] = R"({
         "cli": "cli/game_ggml_cli.exe",
         "model": "models/game.gguf",
-        "languages": {"cmn": 1},
+        "languages": {"cmn": 4},
         "timestep": 0.01
+    })";
+
+    /// The config.json of the stand-in engine release, stating the same model facts.
+    constexpr char ENGINE_CONFIG[] = R"({
+        "samplerate": 44100,
+        "timestep": 0.01,
+        "languages": {"zh": 4}
     })";
 
     template <class Expected>
@@ -147,12 +155,36 @@ namespace {
             std::filesystem::remove_all(root, ignored);
         }
 
+        /// Writes the metadata of the stand-in model whose facts the default declaration states.
+        otter::test::GgufTestFile defaultModel() const {
+            otter::test::GgufTestFile model;
+            model.setInt32("game.inference.audio_sample_rate", RATE);
+            model.setInt32("game.inference.hop_size", 441);
+            model.setFloat32("game.inference.timestep", 0.01f);
+            model.setString("game.inference.lang_map", R"({"zh": 4})");
+            return model;
+        }
+
+        /// Writes \a model as the package's model file, relative to the declaration directory.
+        void writeModel(const otter::test::GgufTestFile &model,
+                        const std::string &relative = "models/game.gguf") {
+            const auto path = root / "package" / "inferences" / "note" / relative;
+            std::filesystem::create_directories(path.parent_path());
+            BOOST_REQUIRE_MESSAGE(model.write(path), "cannot write " + path.string());
+        }
+
+        /// Writes the config.json of the stand-in engine release beside the model.
+        void writeEngineConfig(const std::string &text = ENGINE_CONFIG) {
+            writeFile(root / "package" / "inferences" / "note" / "models" / "config.json", text);
+        }
+
         /// Writes the declaration of a package whose engine and model live at the given paths,
-        /// over the placeholders of the configuration. The model file is created as an empty file,
-        /// because analyzer creation checks that it exists and nothing else.
+        /// over the placeholders of the configuration. The stand-in model and engine config.json
+        /// carry metadata matching the default declaration.
         void write(const std::string &cliPath = OTTER_TEST_FAKE_CLI,
                    const std::string &modelPath = "models/game.gguf",
-                   const std::string &configuration = CONFIGURATION) {
+                   const std::string &configuration = CONFIGURATION,
+                   const std::string &exports = EXPORTS) {
             std::string wiring = configuration;
             if (const auto at = wiring.find("cli/game_ggml_cli.exe"); at != std::string::npos) {
                 wiring.replace(at, std::strlen("cli/game_ggml_cli.exe"), cliPath);
@@ -160,10 +192,6 @@ namespace {
             if (const auto at = wiring.find("models/game.gguf"); at != std::string::npos) {
                 wiring.replace(at, std::strlen("models/game.gguf"), modelPath);
             }
-            // The stand-in model must exist where the declaration's relative path resolves: the
-            // directory of the declaration file, as spec 2.4 defines it, not the package root.
-            writeFile(root / "package" / "inferences" / "note" / "models" / "game.gguf",
-                      "a stand-in model");
             writeFile(root / "package" / "desc.json", R"({
                 "$version": "1.0",
                 "id": "otter/test-game-ggml",
@@ -180,10 +208,12 @@ namespace {
                       "    \"variant\": \"game-ggml\",\n"
                       "    \"name\": \"GGML GAME\",\n"
                       "    \"exports\": " +
-                          std::string(EXPORTS) +
+                          exports +
                           ",\n"
                           "    \"configuration\": " +
                           wiring + "\n}");
+            writeModel(defaultModel());
+            writeEngineConfig();
         }
 
         /// Writes the declaration so that its configuration names \a wiring verbatim and its

@@ -23,6 +23,22 @@ namespace otter::ggml {
     /// window, which a host without a console would otherwise open for the engine.
     void prepareEngine(stdc::Popen &process);
 
+    /// The longest engine output line accepted, in bytes without its newline.
+    ///
+    /// A response longer than this is treated as a protocol error rather than read into memory
+    /// without bound.
+    inline constexpr std::size_t MAX_ENGINE_LINE_LENGTH = 1024 * 1024;
+
+    /// The outcome of reading one line from an engine.
+    enum class LineReadStatus {
+        /// A complete line was read into the caller's string.
+        Line,
+        /// The output ended before a newline arrived.
+        Ended,
+        /// The line grew past the accepted length before its newline arrived.
+        TooLong,
+    };
+
     /// Writes \a size bytes to the standard input of an engine and flushes them.
     ///
     /// \return Whether every byte was written. A write to an engine that has exited fails instead
@@ -31,8 +47,11 @@ namespace otter::ggml {
 
     /// Reads one line of the standard output of an engine into \a line, without its newline.
     ///
-    /// \return Whether a line was read. An engine that exits before the newline fails the read.
-    bool readLineFromEngine(stdc::Popen::Stream &output, std::string &line);
+    /// \return \c Line when a complete line fit within \a maxLength bytes, \c Ended when the
+    ///         output ended before a newline, or \c TooLong when a line exceeded \a maxLength.
+    ///         An engine that exits before the newline reports \c Ended.
+    LineReadStatus readLineFromEngine(stdc::Popen::Stream &output, std::string &line,
+                                      std::size_t maxLength = MAX_ENGINE_LINE_LENGTH);
 
 }
 

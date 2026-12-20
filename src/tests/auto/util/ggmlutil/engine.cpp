@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #ifdef _WIN32
 #  include <fcntl.h>
@@ -13,6 +14,13 @@ int main(int argc, char **argv) {
 #endif
     if (argc > 1 && std::strcmp(argv[1], "partial") == 0) {
         std::fputs("partial", stdout);
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "long") == 0) {
+        const std::string line(128, 'x');
+        std::fwrite(line.data(), 1, line.size(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
         return 0;
     }
     std::fputs("ready\n", stdout);

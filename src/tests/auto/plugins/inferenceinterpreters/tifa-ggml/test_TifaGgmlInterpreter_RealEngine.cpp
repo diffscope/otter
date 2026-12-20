@@ -1,6 +1,35 @@
 #define BOOST_TEST_MAIN
 #include "InterpreterTestSupport.h"
 
+namespace {
+
+    // The phonemes the released TIFA-1.0-ST vocabulary prefixes with zh. The provider refuses a
+    // declaration that disagrees with the model, so the real-engine test states the full list.
+    constexpr char REAL_EXPORTS[] = R"({
+        "sampleRate": 48000,
+        "channelCount": 1,
+        "maxSegmentDuration": 300,
+        "languages": [
+            {
+                "language": "cmn",
+                "scheme": "pinyin",
+                "lyrics": "scheme",
+                "phonemes": [
+                    "a", "ai", "an", "ang", "ao", "b", "c", "ch", "d", "e", "ei", "en",
+                    "eng", "er", "f", "g", "h", "i", "i0", "ia", "iai", "ian", "iang",
+                    "iao", "ie", "in", "ing", "io", "iong", "ir", "iu", "j", "k", "l",
+                    "m", "n", "o", "ong", "ou", "p", "q", "r", "s", "sh", "t", "u",
+                    "ua", "uai", "uan", "uang", "ueng", "ui", "um", "un", "uo", "v",
+                    "van", "ve", "vn", "w", "x", "y", "y0", "z", "zh"
+                ]
+            }
+        ],
+        "defaultLanguage": "cmn",
+        "silenceLabel": "SP"
+    })";
+
+}
+
 BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AlignsLyricsWithTheRealEngine) {
     Host host;
     const auto cli = pathFromEnv("OTTER_TEST_TIFA_CLI", "no tifa.cpp CLI; set OTTER_TEST_TIFA_CLI "
@@ -11,7 +40,7 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AlignsLyricsWithTheRealEngine) {
     const auto dicts =
         pathFromEnv("OTTER_TEST_TIFA_DICTS", "no TIFA G2P dictionaries; set "
                                              "OTTER_TEST_TIFA_DICTS to run the engine tests");
-    host.write(cli, model, dicts);
+    host.write(cli, model, dicts, REAL_EXPORTS);
     auto spec = host.load();
     auto made = AlignApi::Executive::create(*spec->as<srt::InferenceSpec>());
     BOOST_REQUIRE_MESSAGE(static_cast<bool>(made), why(made));

@@ -12,9 +12,10 @@ namespace {
 
     std::string g_testExecutable;
 
-    // The test executable itself stands in for the alignment tool, writing the content of the
-    // package's model file as the TextGrid. A test can therefore choose the exact TextGrid the
-    // provider reads without touching the shared fake CLI.
+    // The test executable itself stands in for the alignment tool, writing the sibling
+    // <model>.textgrid file of the package's model as the TextGrid. A test can therefore choose
+    // the exact TextGrid the provider reads without touching the shared fake CLI or the GGUF
+    // metadata the provider validates.
     int alignForTest(int argc, char **argv) {
         std::filesystem::path model;
         std::filesystem::path output;
@@ -28,7 +29,9 @@ namespace {
         if (model.empty() || output.empty()) {
             return 2;
         }
-        std::ifstream in(model, std::ios::binary);
+        std::filesystem::path gridPath = model;
+        gridPath += ".textgrid";
+        std::ifstream in(gridPath, std::ios::binary);
         std::ofstream out(output / "span.TextGrid", std::ios::binary);
         if (!in || !out) {
             return 1;
@@ -50,6 +53,15 @@ int main(int argc, char **argv) {
 }
 
 namespace {
+
+    void expectAnalyzerRefused(Host &host, const std::string &message) {
+        auto spec = host.load();
+        auto made = AlignApi::Executive::create(*spec->as<srt::InferenceSpec>());
+        BOOST_REQUIRE(!made);
+        const auto error = made.error().rootCause();
+        BOOST_CHECK_MESSAGE(error.code() == srt::Error::InvalidFormat, error.toString());
+        BOOST_CHECK_MESSAGE(error.message().find(message) != std::string::npos, error.toString());
+    }
 
     std::string textGrid(const std::string &textsXmin, const std::string &textsXmax,
                          const std::string &phonesXmin, const std::string &phonesXmax) {
@@ -139,9 +151,9 @@ item []:
         Host host;
         host.write(g_testExecutable);
         {
-            std::ofstream out(host.root / "package" / "inferences" / "align" / "models" /
-                                  "tifa.gguf",
-                              std::ios::binary);
+            auto carrier = host.modelFile();
+            carrier += ".textgrid";
+            std::ofstream out(carrier, std::ios::binary);
             BOOST_REQUIRE_MESSAGE(static_cast<bool>(out), "cannot write " + what);
             out << grid;
             BOOST_REQUIRE_MESSAGE(static_cast<bool>(out), "cannot write " + what);
@@ -211,6 +223,23 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RefusesTheDeclarationsItCannotHono
                    R"({"cli": "x", "model": "y", "languages": {}})");
         BOOST_CHECK(host.refusal().find("no engine code") != std::string::npos);
     }
+    // A declaration written for another engine protocol is refused instead of being handed to the
+    // engine on terms this variant does not know.
+    {
+        Host host;
+        host.write(
+            OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", EXPORTS,
+            R"({"cli": "x", "model": "y", "languages": {"cmn": "zh"}, "protocolVersion": 2})");
+        BOOST_CHECK(host.refusal().find("protocol version 1") != std::string::npos);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AcceptsProtocolVersionOne) {
+    Host host;
+    host.write(OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", EXPORTS,
+               R"({"cli": "x", "model": "y", "languages": {"cmn": "zh"}, "protocolVersion": 1})");
+    auto spec = host.load();
+    BOOST_REQUIRE(spec != nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AnalyzerCreationChecksTheFiles) {
@@ -232,6 +261,87 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AnalyzerCreationChecksTheFiles) {
         BOOST_REQUIRE(!made);
         BOOST_CHECK(made.error().rootCause().message().find("cannot find the tifa model") !=
                     std::string::npos);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsModelsThatContradictTheDeclaration) {
+    // A declaration whose sample rate disagrees with the model would make the engine align the
+    // wrong time base while still returning ordinary-looking boundaries.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", R"({
+            "sampleRate": 44100,
+            "channelCount": 1,
+            "maxSegmentDuration": 300,
+            "languages": [
+                {"language": "cmn", "scheme": "pinyin", "lyrics": "scheme",
+                 "phonemes": ["a", "b"]}
+            ],
+            "defaultLanguage": "cmn",
+            "silenceLabel": "SP"
+        })");
+        expectAnalyzerRefused(host, "sampleRate");
+    }
+    // A phoneme the model vocabulary does not carry would make the alignment score a padding
+    // token rather than the phoneme the declaration promised.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", R"({
+            "sampleRate": 48000,
+            "channelCount": 1,
+            "maxSegmentDuration": 300,
+            "languages": [
+                {"language": "cmn", "scheme": "pinyin", "lyrics": "scheme",
+                 "phonemes": ["a", "b", "c"]}
+            ],
+            "defaultLanguage": "cmn",
+            "silenceLabel": "SP"
+        })");
+        expectAnalyzerRefused(host, "phonemes listed");
+    }
+    // A declaration that leaves out a phoneme the model can emit is refused as well.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", R"({
+            "sampleRate": 48000,
+            "channelCount": 1,
+            "maxSegmentDuration": 300,
+            "languages": [
+                {"language": "cmn", "scheme": "pinyin", "lyrics": "scheme",
+                 "phonemes": ["a"]}
+            ],
+            "defaultLanguage": "cmn",
+            "silenceLabel": "SP"
+        })");
+        expectAnalyzerRefused(host, "phonemes listed");
+    }
+    // A language code the model vocabulary does not prefix any symbol with cannot be aligned.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/tifa.gguf", "models", EXPORTS,
+                   R"({"cli": "cli/tifa_ggml_cli.exe", "model": "models/tifa.gguf",
+                       "dictionaries": "models", "languages": {"cmn": "yue"}})");
+        expectAnalyzerRefused(host, "knows no phoneme");
+    }
+    // A model whose metadata lacks the sample rate cannot confirm the declaration at all.
+    {
+        Host host;
+        host.write();
+        otter::test::GgufTestFile model;
+        model.setInt32("tifa.features.hop_size", 480);
+        model.setString("tifa.vocab.json", VOCABULARY);
+        host.writeModel(model);
+        expectAnalyzerRefused(host, "tifa.features.audio_sample_rate");
+    }
+    // A model whose metadata lacks the vocabulary cannot confirm the declared phonemes.
+    {
+        Host host;
+        host.write();
+        otter::test::GgufTestFile model;
+        model.setInt32("tifa.features.audio_sample_rate", RATE);
+        model.setInt32("tifa.features.hop_size", 480);
+        host.writeModel(model);
+        expectAnalyzerRefused(host, "tifa.vocab.json");
     }
 }
 
@@ -362,8 +472,7 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_StopKillsAToolThatDoesNotFinish) {
 BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsMalformedTextGrids) {
     expectTextGridRefused(textGrid("0", "1", "0", "nan"), "NaN xmax", "is malformed");
     expectTextGridRefused(textGrid("0", "1", "0", "inf"), "infinite xmax", "is malformed");
-    expectTextGridRefused(textGrid("0", "1", "0", "1junk"), "trailing characters",
-                          "is malformed");
+    expectTextGridRefused(textGrid("0", "1", "0", "1junk"), "trailing characters", "is malformed");
     expectTextGridRefused(textGrid("0", "1", "0", ""), "empty xmax", "is malformed");
     expectTextGridRefused(textGrid("0", "1", "-0.1", "1"), "negative xmin", "is malformed");
     expectTextGridRefused(textGrid("0", "1", "0.8", "0.2"), "reversed bounds", "is malformed");
@@ -375,4 +484,13 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsMalformedTextGrids) {
                           "holds no phones intervals");
     expectTextGridRefused(TEXTGRID_WITH_EMPTY_TEXTS, "empty texts tier",
                           "holds no texts intervals");
+    expectTextGridRefused(textGrid("0", "1", "0", "1") + "text = \"" +
+                              std::string(64 * 1024 + 1, 'x') + "\"",
+                          "overlong line", "is malformed");
+    {
+        std::string unquoted = textGrid("0", "1", "0", "1");
+        const auto at = unquoted.find("text = \"ni\"");
+        unquoted.replace(at, std::strlen("text = \"ni\""), "text = ni");
+        expectTextGridRefused(unquoted, "unquoted text", "is malformed");
+    }
 }

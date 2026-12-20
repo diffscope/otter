@@ -24,9 +24,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -34,7 +38,9 @@
 #include <vector>
 
 #include <stdcorelib/support/popen.h>
+#include <stdcorelib/path.h>
 
+#include <synthrt/Support/Error.h>
 #include <synthrt/Support/Expected.h>
 #include <synthrt/Support/Json.h>
 
@@ -45,6 +51,7 @@
 #include <analysisutil/ManifestValues.h>
 
 #include <ggmlutil/EngineFiles.h>
+#include <ggmlutil/GgufMetadata.h>
 #include <ggmlutil/EnginePipe.h>
 
 namespace AlignApi = otter::Api::Align::L1;
@@ -57,6 +64,12 @@ namespace otter::tifaGgml {
         // after the audio file, so the fixed stem is what tells the provider where the TextGrid
         // lands.
         constexpr char SPAN_STEM[] = "span";
+
+        // The version of the tifa command line protocol this variant speaks. A declaration that
+        // omits the key predates it, when version 1 was the only protocol the variant knew, so its
+        // absence means version 1. A declaration that names another version is refused until the
+        // variant learns that protocol.
+        constexpr int SUPPORTED_PROTOCOL_VERSION = 1;
 
         // The configuration block of this variant: the engine's command line tool, the model it
         // runs, the directory its G2P dictionaries live in, and the map from the host's language
@@ -82,6 +95,9 @@ namespace otter::tifaGgml {
             // whose model carries one unprefixed vocabulary may map nothing, and the engine then
             // reads the lyrics without a language.
             std::map<std::string, std::string> languages;
+
+            // The engine protocol version the package was written for.
+            int protocolVersion = SUPPORTED_PROTOCOL_VERSION;
         };
 
         // One interval of one TextGrid tier, as the tool writes them: half open, in seconds.
@@ -106,12 +122,14 @@ namespace otter::tifaGgml {
         // skipped, so a tier this variant does not read passes through.
         //
         // \return The tiers, or an \c AnalysisError::ModelFailed error if the file cannot be read,
-        //         carries a malformed or non-finite interval, or lacks intervals in either tier.
+        //         carries an over-long or malformed line, carries a malformed or non-finite
+        //         interval, or lacks intervals in either tier.
         srt::Expected<GridTiers> readTextGrid(const std::filesystem::path &path) {
-            std::FILE *file = std::fopen(path.string().c_str(), "rb");
-            if (file == nullptr) {
+            const auto pathText = stdc::path::to_utf8(path);
+            std::ifstream file(path, std::ios::binary);
+            if (!file.is_open()) {
                 return srt::Error(otter::AnalysisError::ModelFailed,
-                                  "cannot read the alignment the tifa CLI wrote: " + path.string());
+                                  "cannot read the alignment the tifa CLI wrote: " + pathText);
             }
             GridTiers tiers;
             std::string tierName;
@@ -156,8 +174,39 @@ namespace otter::tifaGgml {
                 sawText = false;
                 return true;
             };
-            char line[1024];
-            while (std::fgets(line, sizeof(line), file) != nullptr) {
+            // The tool writes one field per line. A bound on one line keeps a malformed file from
+            // being read without end, and a line past it is refused rather than truncated.
+            constexpr std::size_t MAXIMUM_LINE_LENGTH = 64 * 1024;
+            std::string line;
+            while (true) {
+                line.clear();
+                bool tooLong = false;
+                bool ended = false;
+                while (true) {
+                    const int byte = file.get();
+                    if (byte == std::char_traits<char>::eof()) {
+                        ended = line.empty();
+                        break;
+                    }
+                    if (byte == '\n') {
+                        break;
+                    }
+                    if (line.size() >= MAXIMUM_LINE_LENGTH) {
+                        tooLong = true;
+                        break;
+                    }
+                    line.push_back(static_cast<char>(byte));
+                }
+                if (ended) {
+                    break;
+                }
+                if (tooLong) {
+                    failure = "a line is longer than the parser accepts";
+                    break;
+                }
+                if (!line.empty() && line.back() == '\r') {
+                    line.pop_back();
+                }
                 std::string_view view(line);
                 // The fields are matched at the start of the line, after its indentation: a field
                 // name that merely occurs inside another field's value, quoted text above all, is
@@ -179,8 +228,7 @@ namespace otter::tifaGgml {
                     double value = 0;
                     const auto parsed =
                         std::from_chars(field.data(), field.data() + field.size(), value);
-                    if (parsed.ec != std::errc() ||
-                        parsed.ptr != field.data() + field.size() ||
+                    if (parsed.ec != std::errc() || parsed.ptr != field.data() + field.size() ||
                         !std::isfinite(value)) {
                         return false;
                     }
@@ -223,33 +271,36 @@ namespace otter::tifaGgml {
                     }
                     xmax = value;
                 } else if (begins("text = ")) {
-                    sawText = true;
                     const auto begin = view.find('"');
                     const auto end = view.rfind('"');
-                    text = begin != std::string_view::npos && end != begin
-                               ? std::string(view.substr(begin + 1, end - begin - 1))
-                               : std::string();
+                    if (begin == std::string_view::npos || end == begin) {
+                        failure = "a text value is not quoted";
+                        break;
+                    }
+                    sawText = true;
+                    text = std::string(view.substr(begin + 1, end - begin - 1));
                 }
+            }
+            if (failure.empty() && file.bad()) {
+                failure = "the file could not be read";
             }
             if (failure.empty()) {
                 (void) flush();
             }
-            std::fclose(file);
             if (!failure.empty()) {
                 return srt::Error(otter::AnalysisError::ModelFailed,
                                   "the alignment the tifa CLI wrote is malformed: " + failure +
-                                      ": " + path.string());
+                                      ": " + pathText);
             }
             if (tiers.texts.empty() && tiers.phones.empty()) {
                 return srt::Error(otter::AnalysisError::ModelFailed,
-                                  "the alignment the tifa CLI wrote holds no tiers: " +
-                                      path.string());
+                                  "the alignment the tifa CLI wrote holds no tiers: " + pathText);
             }
             if (tiers.texts.empty() || tiers.phones.empty()) {
                 const char *missing = tiers.texts.empty() ? "texts" : "phones";
                 return srt::Error(otter::AnalysisError::ModelFailed,
                                   std::string("the alignment the tifa CLI wrote holds no ") +
-                                      missing + " intervals: " + path.string());
+                                      missing + " intervals: " + pathText);
             }
             return tiers;
         }
@@ -417,13 +468,21 @@ namespace otter::tifaGgml {
                                                    m_schema.sampleRate);
                 if (wrote) {
                     wrote = [&] {
-                        std::FILE *file = std::fopen(lyricsFile.string().c_str(), "wb");
-                        if (file == nullptr) {
-                            return srt::Expected<void>(srt::Error(
-                                srt::Error::FileNotOpen, "cannot write " + lyricsFile.string()));
+                        std::ofstream file(lyricsFile, std::ios::binary);
+                        if (!file.is_open()) {
+                            return srt::Expected<void>(
+                                srt::Error(srt::Error::FileNotOpen,
+                                           "cannot write " + stdc::path::to_utf8(lyricsFile)));
                         }
-                        std::fwrite(lyrics.data(), 1, lyrics.size(), file);
-                        std::fclose(file);
+                        if (!lyrics.empty()) {
+                            file.write(lyrics.data(), static_cast<std::streamsize>(lyrics.size()));
+                        }
+                        file.close();
+                        if (!file) {
+                            return srt::Expected<void>(
+                                srt::Error(srt::Error::FileNotOpen,
+                                           "cannot write " + stdc::path::to_utf8(lyricsFile)));
+                        }
                         return srt::Expected<void>();
                     }();
                 }
@@ -432,20 +491,23 @@ namespace otter::tifaGgml {
                     return wrote.takeError();
                 }
 
-                std::vector<std::string> commandLine = {m_configuration.cli.string(), "align",
-                                                        spanFile.string(), "-m",
-                                                        m_configuration.model.string()};
-                commandLine.insert(commandLine.end(), {"--text-file", lyricsFile.string()});
+                std::vector<std::string> commandLine = {stdc::path::to_utf8(m_configuration.cli),
+                                                        "align", stdc::path::to_utf8(spanFile),
+                                                        "-m",
+                                                        stdc::path::to_utf8(m_configuration.model)};
+                commandLine.insert(commandLine.end(),
+                                   {"--text-file", stdc::path::to_utf8(lyricsFile)});
                 if (!engineCode.empty()) {
                     commandLine.insert(commandLine.end(), {"-l", engineCode});
                 }
                 if (!m_configuration.dictionaries.empty()) {
-                    commandLine.insert(commandLine.end(),
-                                       {"--dict-dir", m_configuration.dictionaries.string()});
+                    commandLine.insert(
+                        commandLine.end(),
+                        {"--dict-dir", stdc::path::to_utf8(m_configuration.dictionaries)});
                 }
                 commandLine.insert(commandLine.end(),
                                    {"--skip-handling", "omit", "--output-formats", "textgrid", "-o",
-                                    directory.string()});
+                                    stdc::path::to_utf8(directory)});
                 srt::Expected<void> spawned;
                 if (auto code = runTool(commandLine); !code) {
                     spawned = code.takeError();
@@ -658,6 +720,152 @@ namespace otter::tifaGgml {
             const AlignApi::Exports &m_schema;
         };
 
+        srt::Expected<srt::JsonValue> parseJsonObject(const std::string &text,
+                                                      const std::string &what) {
+            stdc::json::ParseError error;
+            auto value = stdc::json::Value::fromJson(text, false, &error);
+            if (error || !value.isObject()) {
+                return srt::Error(srt::Error::InvalidFormat, what + " is not a JSON object");
+            }
+            return value;
+        }
+
+        std::string joinLabels(const std::vector<std::string> &labels) {
+            std::string result = "[";
+            for (std::size_t index = 0; index < labels.size(); ++index) {
+                if (index != 0) {
+                    result += ", ";
+                }
+                result += labels[index];
+            }
+            result += "]";
+            return result;
+        }
+
+        // Compares the declared audio format, language codes and phoneme lists with the model's
+        // own metadata. A declaration that disagrees would make the engine run on another audio
+        // format or on another language than the exports promise, which its answer would not
+        // reveal, so the analyzer is refused instead.
+        srt::Expected<void> checkModel(const TifaGgmlConfiguration &configuration,
+                                       const AlignApi::Exports &schema) {
+            auto metadata = otter::ggml::GgufMetadata::read(configuration.model);
+            if (!metadata) {
+                return metadata.takeError().withContext("cannot read the tifa model " +
+                                                        stdc::path::to_utf8(configuration.model));
+            }
+            auto rate = metadata->integer("tifa.features.audio_sample_rate");
+            if (!rate) {
+                return rate.takeError();
+            }
+            if (*rate <= 0 || *rate > std::numeric_limits<int>::max()) {
+                return srt::Error(srt::Error::InvalidFormat, "the tifa model states an invalid "
+                                                             "tifa.features.audio_sample_rate");
+            }
+            if (*rate != schema.sampleRate) {
+                return srt::Error(srt::Error::InvalidFormat, "the exports declare sampleRate " +
+                                                                 std::to_string(schema.sampleRate) +
+                                                                 ", but the tifa model runs at " +
+                                                                 std::to_string(*rate) + " Hz");
+            }
+            auto hopSize = metadata->integer("tifa.features.hop_size");
+            if (!hopSize) {
+                return hopSize.takeError();
+            }
+            if (*hopSize <= 0) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the tifa model states an invalid tifa.features.hop_size");
+            }
+            auto vocabularyText = metadata->string("tifa.vocab.json");
+            if (!vocabularyText) {
+                return vocabularyText.takeError();
+            }
+            const auto jsonText = vocabularyText.take();
+            auto parsed = parseJsonObject(jsonText, "the tifa model's tifa.vocab.json");
+            if (!parsed) {
+                return parsed.takeError();
+            }
+            const auto object = parsed->toObject();
+            const auto symbols = object.find("symbols");
+            if (symbols == object.end()) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the tifa model's tifa.vocab.json carries no symbols");
+            }
+            std::map<std::string, std::vector<std::string>> prefixed;
+            std::set<std::string> shared;
+            const auto collect = [&prefixed, &shared](const std::string &symbol) {
+                if (symbol == "<unused>") {
+                    return;
+                }
+                const auto separator = symbol.find('/');
+                if (separator != std::string::npos && separator + 1 < symbol.size()) {
+                    prefixed[symbol.substr(0, separator)].push_back(symbol.substr(separator + 1));
+                } else {
+                    shared.insert(symbol);
+                }
+            };
+            if (symbols->second.isObject()) {
+                for (const auto &[symbol, number] : symbols->second.toObject()) {
+                    (void) number;
+                    collect(symbol);
+                }
+            } else if (symbols->second.isArray()) {
+                for (const auto &symbol : symbols->second.toArray()) {
+                    if (!symbol.isString()) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the tifa model's vocabulary lists a symbol that is not "
+                                          "a string");
+                    }
+                    collect(symbol.toString());
+                }
+            } else {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the tifa model's vocabulary symbols are neither an object nor "
+                                  "an array");
+            }
+            for (auto &[code, labels] : prefixed) {
+                std::sort(labels.begin(), labels.end());
+                labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
+            }
+            for (const auto &entry : schema.languages) {
+                const auto code = configuration.languages.find(entry.language);
+                if (code == configuration.languages.end()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the exports list the language " + entry.language +
+                                          " but the configuration gives it no engine code");
+                }
+                const auto found = prefixed.find(code->second);
+                if (found == prefixed.end() || found->second.empty()) {
+                    return srt::Error(
+                        srt::Error::InvalidFormat,
+                        "the tifa model vocabulary knows no phoneme of the language " +
+                            entry.language + " (" + code->second + ")");
+                }
+                const std::set<std::string> emitted(found->second.begin(), found->second.end());
+                std::set<std::string> promised(entry.phonemes.begin(), entry.phonemes.end());
+                std::vector<std::string> missing;
+                for (const auto &label : emitted) {
+                    if (promised.find(label) == promised.end()) {
+                        missing.push_back(label);
+                    }
+                }
+                std::vector<std::string> unknown;
+                for (const auto &label : promised) {
+                    if (emitted.find(label) == emitted.end() &&
+                        shared.find(label) == shared.end()) {
+                        unknown.push_back(label);
+                    }
+                }
+                if (!missing.empty() || !unknown.empty()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the phonemes listed for " + entry.language +
+                                          " differ from the tifa model vocabulary for " +
+                                          code->second + ": not listed " + joinLabels(missing) +
+                                          ", listed but unknown " + joinLabels(unknown));
+                }
+            }
+            return srt::Expected<void>();
+        }
+
         // The engine and the model are files the declaration names. A package whose files are
         // missing is one that cannot run, however sound its declaration looks, and the refusal
         // belongs here, where the analyzer is created, rather than at the first execution.
@@ -665,17 +873,19 @@ namespace otter::tifaGgml {
             std::error_code error;
             if (!std::filesystem::is_regular_file(configuration.cli, error)) {
                 return srt::Error(srt::Error::InvalidFormat,
-                                  "cannot find the tifa CLI at " + configuration.cli.string());
+                                  "cannot find the tifa CLI at " +
+                                      stdc::path::to_utf8(configuration.cli));
             }
             if (!std::filesystem::is_regular_file(configuration.model, error)) {
                 return srt::Error(srt::Error::InvalidFormat,
-                                  "cannot find the tifa model at " + configuration.model.string());
+                                  "cannot find the tifa model at " +
+                                      stdc::path::to_utf8(configuration.model));
             }
             if (!configuration.dictionaries.empty() &&
                 !std::filesystem::is_directory(configuration.dictionaries, error)) {
                 return srt::Error(srt::Error::InvalidFormat,
                                   "cannot find the G2P dictionaries at " +
-                                      configuration.dictionaries.string());
+                                      stdc::path::to_utf8(configuration.dictionaries));
             }
             return srt::Expected<void>();
         }
@@ -689,7 +899,7 @@ namespace otter::tifaGgml {
             }
             const auto object = value.toObject();
             if (auto checked = otter::manifest::rejectUnknownKeys(
-                    object, {"cli", "model", "dictionaries", "languages"},
+                    object, {"cli", "model", "dictionaries", "languages", "protocolVersion"},
                     "the tifa-ggml configuration");
                 !checked) {
                 return checked.takeError();
@@ -741,6 +951,22 @@ namespace otter::tifaGgml {
                     result->languages.emplace(name, text.take());
                 }
             }
+
+            if (const auto it = object.find("protocolVersion"); it != object.end()) {
+                auto number = otter::manifest::readPositiveInt(it->second, "protocolVersion");
+                if (!number) {
+                    return number.takeError();
+                }
+                const int version = number.take();
+                if (version != SUPPORTED_PROTOCOL_VERSION) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "this tifa-ggml variant speaks engine protocol version " +
+                                          std::to_string(SUPPORTED_PROTOCOL_VERSION) +
+                                          ", and the configuration declares version " +
+                                          std::to_string(version));
+                }
+                result->protocolVersion = version;
+            }
             return result;
         }
 
@@ -760,8 +986,8 @@ namespace otter::tifaGgml {
         const auto &wiring = **configuration;
         // The library checks the contract syntax. Whether this package can honor its
         // declaration is checked here, where both blocks are available. The model's own facts
-        // live in its GGUF file, which no package load should pay for reading, so the phoneme
-        // lists are checked against the engine at the first execution instead.
+        // live in its GGUF file, which package loading does not read. They are compared with the
+        // declaration when an analyzer is created.
         if (declared.languages.empty()) {
             return srt::Error(srt::Error::InvalidFormat,
                               "the tifa-ggml variant aligns in a language, so the exports "
@@ -815,6 +1041,10 @@ namespace otter::tifaGgml {
         auto checked = checkFiles(*configuration);
         if (!checked) {
             return checked.takeError();
+        }
+        auto model = checkModel(*configuration, *schema);
+        if (!model) {
+            return model.takeError();
         }
         return std::unique_ptr<srt::InferenceExecutive>(
             new TifaGgmlExecutive(spec, *configuration, *schema));

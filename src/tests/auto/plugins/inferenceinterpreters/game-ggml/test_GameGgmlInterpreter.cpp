@@ -30,6 +30,15 @@ namespace {
         }
     }
 
+    void expectAnalyzerRefused(Host &host, const std::string &message) {
+        auto spec = host.load();
+        auto made = NoteApi::Executive::create(*spec->as<srt::InferenceSpec>());
+        BOOST_REQUIRE(!made);
+        const auto error = made.error().rootCause();
+        BOOST_CHECK_MESSAGE(error.code() == srt::Error::InvalidFormat, error.toString());
+        BOOST_CHECK_MESSAGE(error.message().find(message) != std::string::npos, error.toString());
+    }
+
 }
 
 int main(int argc, char **argv) {
@@ -94,6 +103,22 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RefusesTheDeclarationsItCannotHono
             R"({"cli": "x", "model": "y", "languages": {"cmn": 1}, "scheduleStart": 0})");
         BOOST_CHECK(host.refusal().find("scheduleStart") != std::string::npos);
     }
+    // A declaration written for another engine protocol is refused instead of being handed to the
+    // engine on terms this variant does not know.
+    {
+        Host host;
+        host.writeWiring(
+            R"({"cli": "x", "model": "y", "languages": {"cmn": 4}, "protocolVersion": 2})");
+        BOOST_CHECK(host.refusal().find("protocol version 1") != std::string::npos);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_AcceptsProtocolVersionOne) {
+    Host host;
+    host.writeWiring(
+        R"({"cli": "x", "model": "y", "languages": {"cmn": 4}, "protocolVersion": 1})");
+    auto spec = host.load();
+    BOOST_REQUIRE(spec != nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_AnalyzerCreationChecksTheFiles) {
@@ -115,6 +140,89 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_AnalyzerCreationChecksTheFiles) {
         BOOST_REQUIRE(!made);
         BOOST_CHECK(made.error().rootCause().message().find("cannot find the game model") !=
                     std::string::npos);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RejectsModelsThatContradictTheDeclaration) {
+    // A declaration whose sample rate disagrees with the model would make the engine run on the
+    // wrong time base while still returning ordinary-looking notes.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/game.gguf", CONFIGURATION, R"({
+            "sampleRate": 48000,
+            "channelCount": 1,
+            "maxSegmentDuration": 30,
+            "languages": ["cmn"],
+            "defaultLanguage": "cmn"
+        })");
+        expectAnalyzerRefused(host, "sampleRate");
+    }
+    // A language numbered differently from the model's language map would transcribe with another
+    // language than the declaration names.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/game.gguf", R"({
+            "cli": "cli/game_ggml_cli.exe",
+            "model": "models/game.gguf",
+            "languages": {"cmn": 1},
+            "timestep": 0.01
+        })");
+        expectAnalyzerRefused(host, "numbers the language cmn");
+    }
+    // A timestep that differs from the model's frame duration would mis-scale the boundary
+    // radius.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/game.gguf", R"({
+            "cli": "cli/game_ggml_cli.exe",
+            "model": "models/game.gguf",
+            "languages": {"cmn": 4},
+            "timestep": 0.02
+        })");
+        expectAnalyzerRefused(host, "timestep");
+    }
+    // A model whose metadata lacks the sample rate cannot confirm the declaration at all.
+    {
+        Host host;
+        host.write();
+        otter::test::GgufTestFile model;
+        model.setInt32("game.inference.hop_size", 441);
+        model.setFloat32("game.inference.timestep", 0.01f);
+        model.setString("game.inference.lang_map", R"({"zh": 4})");
+        host.writeModel(model);
+        expectAnalyzerRefused(host, "game.inference.audio_sample_rate");
+    }
+    // A model whose metadata lacks the language map cannot confirm the declared numbering.
+    {
+        Host host;
+        host.write();
+        otter::test::GgufTestFile model;
+        model.setInt32("game.inference.audio_sample_rate", RATE);
+        model.setInt32("game.inference.hop_size", 441);
+        model.setFloat32("game.inference.timestep", 0.01f);
+        host.writeModel(model);
+        expectAnalyzerRefused(host, "game.inference.lang_map");
+    }
+    // The config.json of the engine release is checked as well where it exists beside the engine.
+    {
+        Host host;
+        host.write();
+        host.writeEngineConfig(R"({
+            "samplerate": 48000,
+            "timestep": 0.01,
+            "languages": {"zh": 4}
+        })");
+        expectAnalyzerRefused(host, "config.json");
+    }
+    {
+        Host host;
+        host.write();
+        host.writeEngineConfig(R"({
+            "samplerate": 44100,
+            "timestep": 0.01,
+            "languages": {"zh": 3}
+        })");
+        expectAnalyzerRefused(host, "config.json");
     }
 }
 

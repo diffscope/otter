@@ -6,7 +6,7 @@
 
 ## 先看清"外挂"这件事
 
-+ **引擎不是本仓的一部分，也不在模型发布里**：`models-v0.1` 只有六个 ONNX 包（`otter-game`、`otter-hfa`、`otter-key`、`otter-rmvpe`、`otter-tempo`、`otter-tifa`）。要用 ggml 变体，必须**单独去引擎自己的 release 下载引擎归档**。
++ **引擎不是本仓的一部分，也不在模型发布里**：`models-v0.5` 只有六个 ONNX 包（`otter-game`、`otter-hfa`、`otter-key`、`otter-rmvpe`、`otter-tempo`、`otter-tifa`）。要用 ggml 变体，必须**单独去引擎自己的 release 下载引擎归档**。
 + **包 = 引擎归档 + 声明**：包里必须有引擎的可执行文件、GGUF 权重、引擎自带的 ggml 运行库（tifa 还要词典树）。声明用 `configuration` 的 `cli`、`model`、`dictionaries` 指到它们。
 + **没有回退**：缺少引擎可执行文件时，创建分析器直接失败——`cannot find the game CLI at <path>` 或 `cannot find the tifa CLI at <path>`——**不会悄悄改用 ONNX 变体**。所以宿主只应在已经装好引擎的环境里提供这两个变体。
 + **引擎归档本身就是一个 OpenUtau 依赖包**：里面有 `oudep.yaml`，其 `entrypoints` 是 `loader: Executable`，`path` 指引擎可执行文件。
@@ -60,8 +60,10 @@ docs/examples/packages/tifa-ggml/            docs/examples/packages/game-ggml/
 
 | 变体 | 契约 | `configuration` |
 | :-- | :-- | :-- |
-| `game-ggml` | `Note` | `cli`（引擎可执行文件）、`model`（GGUF）、`languages`（语言标识 → 模型里的语言编号）、`timestep` |
-| `tifa-ggml` | `Align` | `cli`、`model`、`dictionaries`（G2P 词典树）、`languages`（语言标识 → 引擎语言码） |
+| `game-ggml` | `Note` | `cli`（引擎可执行文件）、`model`（GGUF）、`languages`（语言标识 → 模型里的语言编号）、`timestep`、`protocolVersion` |
+| `tifa-ggml` | `Align` | `cli`、`model`、`dictionaries`（G2P 词典树）、`languages`（语言标识 → 引擎语言码）、`protocolVersion` |
+
+`protocolVersion` 是声明所面向的引擎协议版本。两个变体现在只支持版本 `1`，对应本文对照的 game.cpp v0.1.3 与 tifa.cpp v0.1.6。省略该键的声明按版本 `1` 读取，因为这两个变体从未说过其他版本，既有声明因此不必改写。写了其他值的声明在装载时以 `InvalidFormat` 拒绝。
 
 `docs/examples/packages` 下有两份按真实发布写的示例声明：`game-ggml`（GAME-1.0-medium）与 `tifa-ggml`（TIFA-1.0-ST）。它们原样通过的是 `--declarations-only` 声明级 lint（只查声明、不打开声明指名的文件）：引擎文件不在本仓，完整模式必然把它们报成缺失。`make-package.py` 按装配出厂包的方式装配它们——把 `--models` 指向**归档解包后含引擎可执行文件的那层目录**（game 的 `.oudep` 解包是平的，tifa 的 `.tar.gz` 解包后里面还有一层），脚本会把引擎、模型与词典复制进包：
 
@@ -74,11 +76,11 @@ python3 scripts/make-package.py --variant game-ggml \
 
 **声明不指名引擎的运行库**（Windows 上工具运行时加载的那些 `ggml*.dll`），所以只按声明装配出来的包缺这些 DLL；归档里的 `config.json` 与 `oudep.yaml` 同理——声明从不指名它们，只有整份解包目录才带着。最省事的装法是先解包引擎归档，再把装配好的 `desc.json` 与 `inferences/` 拷进解包目录——整个目录既是引擎安装，也是 otter 包。
 
-**引擎的 `config.json` 是权威**：解包后的 game 归档里写着 `samplerate 44100`、`timestep 0.01`、`languages {en:1, ja:2, yue:3, zh:4}`，声明里的 `sampleRate`/`timestep`/`languages` 必须与之一致，否则会得到"看着合理但速度或语言错"的结果。
+**引擎的 `config.json` 与 GGUF 元数据是权威**：解包后的 game 归档里写着 `samplerate 44100`、`timestep 0.01`、`languages {en:1, ja:2, yue:3, zh:4}`，GGUF 里还带着 `game.inference.audio_sample_rate`、`game.inference.hop_size`、`game.inference.timestep` 与 `game.inference.lang_map`。创建分析器时，提供者读取模型 GGUF 元数据，并在引擎发布目录带 `config.json` 时一并读取其中的 `samplerate`、`timestep`、`languages`，把声明的 `exports.sampleRate`、`configuration.timestep` 与 `configuration.languages` 逐项核对。game 引擎的语言名是 `zh`、`en`、`ja`、`yue`，合同用 ISO 639-3 标识 `cmn`、`eng`、`jpn`、`yue`，提供者按这张对照表核对声明的编号。tifa 的 GGUF 带着 `tifa.features.audio_sample_rate`、`tifa.features.hop_size` 与 `tifa.vocab.json`，提供者把 `exports.sampleRate` 与声明的每个语言对应的引擎码和音素表逐项核对，允许音素表使用词表里不带语言前缀的共享符号。任何一项不一致、缺少必需元数据或 GGUF 无法解析时，创建分析器直接以 `InvalidFormat` 失败，不会启动引擎得到"看着合理但速度或语言错"的结果。
 
 tifa 的词典以命令行的 `--dict-dir` 传给引擎，对应声明的 `dictionaries`，而它指的是**引擎的模型目录** `models/`（`dictionaries/`、`cpp_pinyin/` 与那几个松散的 G2P `.txt` 都在这一层），因为引擎会在给定目录**下面**再找 `dictionaries/…`。要避免的错误是写成 `models/dictionaries`：引擎会去找 `models/dictionaries/dictionaries/…` 并报词典缺失。不写这个键就不传参数，引擎按自己的默认位置找。
 
-导出与模型不一致的声明仍会通过 lint，因为 lint 读不了 GGUF。lint 查不了的部分由宿主负责：导出项的 `sampleRate` 必须是模型训练时的采样率（GAME 44100，TIFA 48000），否则引擎会以错误的速度给出看似合理的结果。`scripts/read-ggml-metadata.py` 会打印声明需要从 GGUF 里读到的信息——音频格式、game 模型的语言编号、tifa 词表覆盖的每种语言的音素：
+导出与模型不一致的声明仍会通过 lint，因为 lint 读不了 GGUF。lint 查不了的部分由提供者在创建分析器时读取模型元数据与引擎 `config.json` 核对，不一致即拒绝。`scripts/read-ggml-metadata.py` 会打印声明需要从 GGUF 里读到的信息，包括音频格式、game 模型的语言编号与 tifa 词表覆盖的每种语言的音素：
 
 ```sh
 python3 scripts/read-ggml-metadata.py --variant game <model.gguf>

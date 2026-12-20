@@ -71,3 +71,31 @@ BOOST_AUTO_TEST_CASE(write_failures_are_reported) {
     BOOST_REQUIRE(!invalid);
     BOOST_CHECK(invalid.error().code() == srt::Error::FileNotOpen);
 }
+
+BOOST_AUTO_TEST_CASE(invalid_wav_arguments_are_reported) {
+    TemporaryDirectory temporary;
+    auto zeroRate = otter::ggml::writeWav(temporary.path / "zero-rate.wav", {1.0f}, 0);
+    BOOST_REQUIRE(!zeroRate);
+    BOOST_CHECK(zeroRate.error().code() == srt::Error::InvalidArgument);
+    auto hugeRate = otter::ggml::writeWav(temporary.path / "huge-rate.wav", {1.0f}, 2097152000);
+    BOOST_REQUIRE(!hugeRate);
+    BOOST_CHECK(hugeRate.error().code() == srt::Error::InvalidArgument);
+}
+
+BOOST_AUTO_TEST_CASE(float_wav_writes_to_a_non_ascii_path) {
+    TemporaryDirectory temporary;
+#ifdef _WIN32
+    const auto directory = temporary.path / L"otter-\u6d4b\u8bd5";
+    const auto wave = directory / L"audio-\u6d4b.wav";
+#else
+    const auto directory = temporary.path / "otter-\xE6\xB5\x8B\xE8\xAF\x95";
+    const auto wave = directory / "audio-\xE6\xB5\x8B.wav";
+#endif
+    std::filesystem::create_directories(directory);
+    const std::vector<float> samples{-0.25f, 0.25f};
+    auto written = otter::ggml::writeWav(wave, samples, 16000);
+    const bool ok = static_cast<bool>(written);
+    const std::string failure = ok ? std::string() : written.error().toString();
+    BOOST_REQUIRE_MESSAGE(ok, failure);
+    BOOST_CHECK(std::filesystem::is_regular_file(wave));
+}

@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -34,7 +36,9 @@
 #include <vector>
 
 #include <stdcorelib/support/popen.h>
+#include <stdcorelib/path.h>
 
+#include <synthrt/Support/Error.h>
 #include <synthrt/Support/Expected.h>
 #include <synthrt/Support/Json.h>
 
@@ -43,6 +47,7 @@
 #include <otter/Analysis/Provider/AnalysisInterpreter.h>
 #include <otter/Api/Note/1/NoteApiL1.h>
 #include <analysisutil/ManifestValues.h>
+#include <ggmlutil/GgufMetadata.h>
 #include <ggmlutil/EnginePipe.h>
 
 namespace NoteApi = otter::Api::Note::L1;
@@ -61,6 +66,12 @@ namespace otter::gameGgml {
         constexpr double FALLBACK_BOUNDARY_RADIUS = 0.02;
         constexpr double FALLBACK_NOTE_THRESHOLD = 0.2;
         constexpr double FALLBACK_NOTE_PRESENCE_CUTOFF = 0.5;
+
+        // The version of the game serve protocol this variant speaks. A declaration that omits the
+        // key predates it, when version 1 was the only protocol the variant knew, so its absence
+        // means version 1. A declaration that names another version is refused until the variant
+        // learns that protocol.
+        constexpr int SUPPORTED_PROTOCOL_VERSION = 1;
 
         // The seed of the engine's internal sampling randomness, fixed so that repeated
         // transcriptions of one span produce one transcription. The engine treats zero as a
@@ -98,6 +109,9 @@ namespace otter::gameGgml {
             // The model's frame duration in seconds. Used only to convert boundaryRadius into
             // frames.
             double timestep = 0.01;
+
+            // The engine protocol version the package was written for.
+            int protocolVersion = SUPPORTED_PROTOCOL_VERSION;
         };
 
         // The knob values of one execution, in the units the engine takes.
@@ -443,14 +457,15 @@ namespace otter::gameGgml {
 
                 auto process = std::make_unique<stdc::Popen>();
                 process
-                    ->args({m_configuration.cli.string(), "serve", m_configuration.model.string()})
+                    ->args({stdc::path::to_utf8(m_configuration.cli), "serve",
+                            stdc::path::to_utf8(m_configuration.model)})
                     .standardInput(stdc::Popen::Pipe)
                     .standardOutput(stdc::Popen::Pipe);
                 otter::ggml::prepareEngine(*process);
                 if (!process->start()) {
-                    return engineFailure(srt::Error(
-                        process->errorCode(),
-                        "cannot spawn the game CLI: " + process->errorMessage()));
+                    return engineFailure(
+                        srt::Error(process->errorCode(),
+                                   "cannot spawn the game CLI: " + process->errorMessage()));
                 }
                 {
                     // A stop that arrived before the engine existed had nothing to kill, so the
@@ -463,19 +478,26 @@ namespace otter::gameGgml {
                 }
 
                 std::string line;
-                if (!otter::ggml::readLineFromEngine(m_serve->standardOutput(), line)) {
+                const auto read = otter::ggml::readLineFromEngine(m_serve->standardOutput(), line);
+                if (read == otter::ggml::LineReadStatus::TooLong) {
                     return engineFailure(srt::Error(
                         otter::AnalysisError::ModelFailed,
-                        "the game CLI closed its output before announcing readiness"));
+                        "the game CLI answered readiness with a line longer than the protocol "
+                        "allows"));
+                }
+                if (read != otter::ggml::LineReadStatus::Line) {
+                    return engineFailure(
+                        srt::Error(otter::AnalysisError::ModelFailed,
+                                   "the game CLI closed its output before announcing readiness"));
                 }
                 auto response = parseServeResponse(line);
                 if (!response) {
                     return engineFailure(response.takeError());
                 }
                 if (!response->ready) {
-                    return engineFailure(srt::Error(
-                        otter::AnalysisError::ModelFailed,
-                        "the game CLI failed to load its model: " + response->message));
+                    return engineFailure(
+                        srt::Error(otter::AnalysisError::ModelFailed,
+                                   "the game CLI failed to load its model: " + response->message));
                 }
                 m_ready = true;
                 return srt::Expected<void>();
@@ -493,6 +515,10 @@ namespace otter::gameGgml {
                 if (!engine) {
                     return engine.takeError();
                 }
+                if (waveform.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    return srt::Error(srt::Error::InvalidArgument,
+                                      "the span is too long for the game serve protocol");
+                }
                 const auto request = serveRequestHeader(languageId, settings, waveform.size());
                 auto &input = m_serve->standardInput();
                 bool written = otter::ggml::writeToEngine(input, request.data(), request.size());
@@ -504,7 +530,13 @@ namespace otter::gameGgml {
                     return processLost("cannot hand the span to the game CLI");
                 }
                 std::string line;
-                if (!otter::ggml::readLineFromEngine(m_serve->standardOutput(), line)) {
+                const auto read = otter::ggml::readLineFromEngine(m_serve->standardOutput(), line);
+                if (read == otter::ggml::LineReadStatus::TooLong) {
+                    return engineFailure(srt::Error(
+                        otter::AnalysisError::ModelFailed,
+                        "the game CLI answered with a line longer than the protocol allows"));
+                }
+                if (read != otter::ggml::LineReadStatus::Line) {
                     return processLost("the game CLI closed its output before answering");
                 }
                 auto response = parseServeResponse(line);
@@ -562,9 +594,8 @@ namespace otter::gameGgml {
                     }
                     const double confidence = voiced ? 1.0 : 0.0;
                     if (confidence >= cutoff) {
-                        result->notes.push_back(
-                            {static_cast<int>(std::lround(pitch)), startTime + offset, duration,
-                             confidence});
+                        result->notes.push_back({static_cast<int>(std::lround(pitch)),
+                                                 startTime + offset, duration, confidence});
                     }
                 }
                 return result;
@@ -596,6 +627,276 @@ namespace otter::gameGgml {
             const NoteApi::Exports &m_schema;
         };
 
+        bool nearlyEqual(double left, double right) {
+            const double scale = std::max({1.0, std::abs(left), std::abs(right)});
+            return std::abs(left - right) <= 1e-6 * scale;
+        }
+
+        // The game engine keys its language map by its own short names, while the contract
+        // identifies a language by an ISO 639-3 code. The shipped models name the languages this
+        // variant offers with these short names. A model whose map uses ISO codes is also
+        // accepted by falling back to the identifier.
+        std::string_view gameLanguageName(std::string_view identifier) {
+            static constexpr std::pair<std::string_view, std::string_view> names[] = {
+                {"cmn", "zh" },
+                {"zho", "zh" },
+                {"eng", "en" },
+                {"jpn", "ja" },
+                {"yue", "yue"},
+            };
+            for (const auto &[iso, engine] : names) {
+                if (iso == identifier) {
+                    return engine;
+                }
+            }
+            return identifier;
+        }
+
+        std::optional<int> modelLanguageNumber(const std::map<std::string, int> &numbers,
+                                               const std::string &identifier) {
+            const auto engineName = gameLanguageName(identifier);
+            if (const auto it = numbers.find(std::string(engineName)); it != numbers.end()) {
+                return it->second;
+            }
+            if (engineName != std::string_view(identifier)) {
+                if (const auto it = numbers.find(identifier); it != numbers.end()) {
+                    return it->second;
+                }
+            }
+            return std::nullopt;
+        }
+
+        srt::Expected<srt::JsonValue> parseJsonObject(const std::string &text,
+                                                      const std::string &what) {
+            stdc::json::ParseError error;
+            auto value = stdc::json::Value::fromJson(text, false, &error);
+            if (error || !value.isObject()) {
+                return srt::Error(srt::Error::InvalidFormat, what + " is not a JSON object");
+            }
+            return value;
+        }
+
+        srt::Expected<std::map<std::string, int>> parseLanguageMap(const srt::JsonValue &value,
+                                                                   const std::string &what) {
+            if (!value.isObject()) {
+                return srt::Error(srt::Error::InvalidFormat, what + " is not a JSON object");
+            }
+            std::map<std::string, int> result;
+            for (const auto &[name, number] : value.toObject()) {
+                if (!number.isInt() || number.toInt() < 0 ||
+                    number.toInt() > std::numeric_limits<int>::max()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      what + " gives " + name +
+                                          " a number that is not a non-negative integer");
+                }
+                result.emplace(name, static_cast<int>(number.toInt()));
+            }
+            return result;
+        }
+
+        srt::Expected<std::string> readTextFile(const std::filesystem::path &path) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file.is_open()) {
+                return srt::Error(srt::Error::FileNotOpen,
+                                  "cannot read " + stdc::path::to_utf8(path));
+            }
+            std::string text((std::istreambuf_iterator<char>(file)),
+                             std::istreambuf_iterator<char>());
+            if (file.bad()) {
+                return srt::Error(srt::Error::FileNotOpen,
+                                  "cannot read " + stdc::path::to_utf8(path));
+            }
+            return text;
+        }
+
+        // The engine release carries config.json beside its executable or its model. The
+        // declaration does not name it, so a package assembled without it is checked against the
+        // GGUF metadata alone. Where the file exists, every fact it states is compared with the
+        // declaration as well.
+        std::filesystem::path findEngineConfig(const GameGgmlConfiguration &configuration) {
+            const std::filesystem::path candidates[] = {
+                configuration.cli.parent_path() / "config.json",
+                configuration.model.parent_path() / "config.json",
+            };
+            std::error_code error;
+            for (const auto &candidate : candidates) {
+                error.clear();
+                if (std::filesystem::is_regular_file(candidate, error)) {
+                    return candidate;
+                }
+            }
+            return {};
+        }
+
+        srt::Expected<void> checkEngineConfig(const GameGgmlConfiguration &configuration,
+                                              const NoteApi::Exports &schema) {
+            const auto path = findEngineConfig(configuration);
+            if (path.empty()) {
+                return srt::Expected<void>();
+            }
+            auto text = readTextFile(path);
+            if (!text) {
+                return text.takeError();
+            }
+            const auto jsonText = text.take();
+            auto parsed = parseJsonObject(jsonText, "the game engine config.json " +
+                                                        stdc::path::to_utf8(path));
+            if (!parsed) {
+                return parsed.takeError();
+            }
+            const auto object = parsed->toObject();
+            if (const auto it = object.find("samplerate"); it != object.end()) {
+                if (!it->second.isNumber()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game engine config.json states an invalid samplerate");
+                }
+                const double number = it->second.toDouble();
+                if (!std::isfinite(number) || !(number > 0) ||
+                    number > std::numeric_limits<int>::max() || std::floor(number) != number) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game engine config.json states an invalid samplerate");
+                }
+                const int rate = static_cast<int>(number);
+                if (rate != schema.sampleRate) {
+                    return srt::Error(
+                        srt::Error::InvalidFormat,
+                        "the exports declare sampleRate " + std::to_string(schema.sampleRate) +
+                            ", but the game engine config.json states " + std::to_string(rate));
+                }
+            }
+            if (const auto it = object.find("timestep"); it != object.end()) {
+                if (!it->second.isNumber()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game engine config.json states a timestep that is not a "
+                                      "number");
+                }
+                const double timestep = it->second.toDouble();
+                if (!std::isfinite(timestep) || !(timestep > 0)) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game engine config.json states an invalid timestep");
+                }
+                if (!nearlyEqual(timestep, configuration.timestep)) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game-ggml configuration declares the timestep " +
+                                          std::to_string(configuration.timestep) +
+                                          ", but the game engine config.json states " +
+                                          std::to_string(timestep));
+                }
+            }
+            if (const auto it = object.find("languages"); it != object.end()) {
+                auto languages = parseLanguageMap(
+                    it->second, "the languages object of the game engine config.json");
+                if (!languages) {
+                    return languages.takeError();
+                }
+                for (const auto &[identifier, number] : configuration.languages) {
+                    const auto found = modelLanguageNumber(*languages, identifier);
+                    if (!found) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the game engine config.json has no numbering for the "
+                                          "language " +
+                                              identifier);
+                    }
+                    if (*found != number) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the configuration numbers the language " + identifier +
+                                              " as " + std::to_string(number) +
+                                              ", but the game engine config.json numbers it as " +
+                                              std::to_string(*found));
+                    }
+                }
+            }
+            return srt::Expected<void>();
+        }
+
+        // Compares the facts the declaration states with the model's metadata and, where the
+        // engine release carries one, its config.json. A mismatch would make the engine run with a
+        // different audio format or language numbering than the declaration promises, which its
+        // answer would not reveal, so the analyzer is refused instead.
+        srt::Expected<void> checkModel(const GameGgmlConfiguration &configuration,
+                                       const NoteApi::Exports &schema) {
+            auto metadata = otter::ggml::GgufMetadata::read(configuration.model);
+            if (!metadata) {
+                return metadata.takeError().withContext("cannot read the game model " +
+                                                        stdc::path::to_utf8(configuration.model));
+            }
+            auto rate = metadata->integer("game.inference.audio_sample_rate");
+            if (!rate) {
+                return rate.takeError();
+            }
+            if (*rate <= 0 || *rate > std::numeric_limits<int>::max()) {
+                return srt::Error(srt::Error::InvalidFormat, "the game model states an invalid "
+                                                             "game.inference.audio_sample_rate");
+            }
+            if (*rate != schema.sampleRate) {
+                return srt::Error(srt::Error::InvalidFormat, "the exports declare sampleRate " +
+                                                                 std::to_string(schema.sampleRate) +
+                                                                 ", but the game model runs at " +
+                                                                 std::to_string(*rate) + " Hz");
+            }
+            auto hopSize = metadata->integer("game.inference.hop_size");
+            if (!hopSize) {
+                return hopSize.takeError();
+            }
+            if (*hopSize <= 0) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the game model states an invalid game.inference.hop_size");
+            }
+            const double modelTimestep = static_cast<double>(*hopSize) / static_cast<double>(*rate);
+            if (metadata->contains("game.inference.timestep")) {
+                auto stated = metadata->number("game.inference.timestep");
+                if (!stated) {
+                    return stated.takeError();
+                }
+                if (!std::isfinite(*stated) || !(*stated > 0) ||
+                    !nearlyEqual(*stated, modelTimestep)) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game model states a game.inference.timestep that does "
+                                      "not match its hop_size and audio_sample_rate");
+                }
+            }
+            if (!nearlyEqual(configuration.timestep, modelTimestep)) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the game-ggml configuration declares the timestep " +
+                                      std::to_string(configuration.timestep) +
+                                      ", but the game model runs a frame every " +
+                                      std::to_string(modelTimestep) + " seconds");
+            }
+            if (!configuration.languages.empty()) {
+                auto mapText = metadata->string("game.inference.lang_map");
+                if (!mapText) {
+                    return mapText.takeError();
+                }
+                const auto mapString = mapText.take();
+                auto parsed =
+                    parseJsonObject(mapString, "the game model's game.inference.lang_map");
+                if (!parsed) {
+                    return parsed.takeError();
+                }
+                auto modelLanguages =
+                    parseLanguageMap(*parsed, "the game model's game.inference.lang_map");
+                if (!modelLanguages) {
+                    return modelLanguages.takeError();
+                }
+                for (const auto &[identifier, number] : configuration.languages) {
+                    const auto found = modelLanguageNumber(*modelLanguages, identifier);
+                    if (!found) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the game model's language map names no language for " +
+                                              identifier);
+                    }
+                    if (*found != number) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the configuration numbers the language " + identifier +
+                                              " as " + std::to_string(number) +
+                                              ", but the game model numbers it as " +
+                                              std::to_string(*found));
+                    }
+                }
+            }
+            return checkEngineConfig(configuration, schema);
+        }
+
         // The engine and the model are files the declaration names. A package whose files are
         // missing is one that cannot run, however sound its declaration looks, and the refusal
         // belongs here, where the analyzer is created, rather than at the first execution.
@@ -603,11 +904,13 @@ namespace otter::gameGgml {
             std::error_code error;
             if (!std::filesystem::is_regular_file(configuration.cli, error)) {
                 return srt::Error(srt::Error::InvalidFormat,
-                                  "cannot find the game CLI at " + configuration.cli.string());
+                                  "cannot find the game CLI at " +
+                                      stdc::path::to_utf8(configuration.cli));
             }
             if (!std::filesystem::is_regular_file(configuration.model, error)) {
                 return srt::Error(srt::Error::InvalidFormat,
-                                  "cannot find the game model at " + configuration.model.string());
+                                  "cannot find the game model at " +
+                                      stdc::path::to_utf8(configuration.model));
             }
             return srt::Expected<void>();
         }
@@ -621,7 +924,7 @@ namespace otter::gameGgml {
             }
             const auto object = value.toObject();
             if (auto checked = otter::manifest::rejectUnknownKeys(
-                    object, {"cli", "model", "languages", "timestep"},
+                    object, {"cli", "model", "languages", "timestep", "protocolVersion"},
                     "the game-ggml configuration");
                 !checked) {
                 return checked.takeError();
@@ -654,6 +957,22 @@ namespace otter::gameGgml {
                     return number.takeError();
                 }
                 result->timestep = number.take();
+            }
+
+            if (const auto it = object.find("protocolVersion"); it != object.end()) {
+                auto number = otter::manifest::readPositiveInt(it->second, "protocolVersion");
+                if (!number) {
+                    return number.takeError();
+                }
+                const int version = number.take();
+                if (version != SUPPORTED_PROTOCOL_VERSION) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "this game-ggml variant speaks engine protocol version " +
+                                          std::to_string(SUPPORTED_PROTOCOL_VERSION) +
+                                          ", and the configuration declares version " +
+                                          std::to_string(version));
+                }
+                result->protocolVersion = version;
             }
 
             if (const auto it = object.find("languages"); it != object.end()) {
@@ -693,8 +1012,8 @@ namespace otter::gameGgml {
         const auto &wiring = **configuration;
         // The library checks the contract syntax. Whether this package can honor its
         // declaration is checked here, where both blocks are available. The model's own facts
-        // live in its GGUF file, which no package load should pay for reading, so the audio
-        // format is checked against the engine at the first execution instead.
+        // live in its GGUF file and the engine release's config.json, which package loading does
+        // not read. They are compared with the declaration when an analyzer is created.
         if (declared.channelCount != 1) {
             return srt::Error(srt::Error::InvalidFormat,
                               "the game-ggml variant feeds its model one channel, and the "
@@ -749,6 +1068,10 @@ namespace otter::gameGgml {
         auto checked = checkFiles(*configuration);
         if (!checked) {
             return checked.takeError();
+        }
+        auto model = checkModel(*configuration, *schema);
+        if (!model) {
+            return model.takeError();
         }
         return std::unique_ptr<srt::InferenceExecutive>(
             new GameGgmlExecutive(spec, *configuration, *schema));

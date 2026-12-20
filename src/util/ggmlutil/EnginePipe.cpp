@@ -89,21 +89,25 @@ namespace otter::ggml {
         return std::fwrite(data, 1, size, file) == size && std::fflush(file) == 0;
     }
 
-    bool readLineFromEngine(stdc::Popen::Stream &output, std::string &line) {
+    LineReadStatus readLineFromEngine(stdc::Popen::Stream &output, std::string &line,
+                                      std::size_t maxLength) {
         // A refill of the FILE buffer returns what the pipe holds, so the line arrives as soon as
         // its newline does.
         std::FILE *file = output.file();
         line.clear();
         if (!file) {
-            return false;
+            return LineReadStatus::Ended;
         }
         while (true) {
             const int byte = std::fgetc(file);
             if (byte == EOF) {
-                return false;
+                return LineReadStatus::Ended;
             }
             if (byte == '\n') {
-                return true;
+                return LineReadStatus::Line;
+            }
+            if (line.size() >= maxLength) {
+                return LineReadStatus::TooLong;
             }
             line.push_back(static_cast<char>(byte));
         }
