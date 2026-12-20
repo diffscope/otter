@@ -76,7 +76,8 @@ namespace otter::Api::Note::L1 {
         /// Input channel count.
         int channelCount = 1;
 
-        /// Longest span this analyzer accepts in one execution, in seconds. 0 indicates no limit.
+        /// Longest span this analyzer accepts in one execution, in seconds. The declaration states
+        /// no limit by omitting the field, which leaves this member at 0. Explicit 0 is rejected.
         ///
         /// The limit is a hard constraint rather than a recommendation: the host slices the audio,
         /// because a model that cannot encode more than a minute of audio fails instead of

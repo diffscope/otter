@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -23,6 +24,8 @@
 #include <analysisutil/TempoPost.h>
 
 #include <onnxutil/OnnxSupport.h>
+
+#include "BeatThisOutput.h"
 
 namespace TempoApi = otter::Api::Tempo::L1;
 
@@ -89,7 +92,9 @@ namespace otter::beatthis {
                 const auto samples = prepared.take();
 
                 const auto minimum = static_cast<std::size_t>(
-                    std::max(MINIMUM_SECONDS * m_schema.sampleRate, m_chunking.reflectPad * 4));
+                    std::max<long long>(static_cast<long long>(MINIMUM_SECONDS) *
+                                            m_schema.sampleRate,
+                                        4LL * m_chunking.reflectPad));
                 if (samples.size() < minimum) {
                     return srt::Error(
                         srt::Error::InvalidArgument,
@@ -136,17 +141,20 @@ namespace otter::beatthis {
                     }
                     const auto outputs = ran.take();
 
-                    auto beats = otter::onnx::readFloats(outputs.at(tensors::BEATS), tensors::BEATS);
-                    if (!beats) {
-                        return beats.takeError();
+                    auto keptBeats =
+                        readChunkLogits(outputs.at(tensors::BEATS), m_chunking.frames,
+                                        tensors::BEATS);
+                    if (!keptBeats) {
+                        return keptBeats.takeError();
                     }
-                    auto downbeats =
-                        otter::onnx::readFloats(outputs.at(tensors::DOWNBEATS), tensors::DOWNBEATS);
-                    if (!downbeats) {
-                        return downbeats.takeError();
+                    beatPredictions.push_back(keptBeats.take());
+                    auto keptDownbeats =
+                        readChunkLogits(outputs.at(tensors::DOWNBEATS), m_chunking.frames,
+                                        tensors::DOWNBEATS);
+                    if (!keptDownbeats) {
+                        return keptDownbeats.takeError();
                     }
-                    beatPredictions.push_back(keepChunk(beats.take()));
-                    downbeatPredictions.push_back(keepChunk(downbeats.take()));
+                    downbeatPredictions.push_back(keptDownbeats.take());
 
                     if (input.progress &&
                         !input.progress(static_cast<double>(k + 1) /
@@ -186,22 +194,45 @@ namespace otter::beatthis {
             }
 
         private:
-            // Returns the first frames of one chunk's prediction, which are the frames that the
-            // chunk covers; the rest belongs to the neighbouring chunk.
-            std::vector<double> keepChunk(std::vector<float> values) const {
-                std::vector<double> kept(values.begin(), values.end());
-                if (kept.size() > static_cast<std::size_t>(m_chunking.frames)) {
-                    kept.resize(static_cast<std::size_t>(m_chunking.frames));
-                }
-                return kept;
-            }
-
             ds::InferenceSession *m_session = nullptr;
             const TempoApi::Exports &m_schema;
             tempo::Chunking m_chunking;
             tempo::Post m_post;
         };
 
+    }
+
+    srt::Expected<std::vector<double>>
+        readChunkLogits(const otter::onnx::TensorPtr &tensor, int frames, const char *what) {
+        if (!tensor) {
+            return srt::Error(otter::AnalysisError::ModelFailed,
+                              std::string(what) + " is missing");
+        }
+        if (tensor->dataType() != ds::ITensor::Float) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " is not a float tensor");
+        }
+        const auto shape = tensor->shape();
+        if (shape.size() != 2 || shape[0] != 1 || shape[1] != frames) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " is not a [1, " + std::to_string(frames) +
+                                  "] tensor");
+        }
+        const auto view = tensor->view<float>();
+        if (frames <= 0 || view.size() != static_cast<std::size_t>(frames)) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " holds " + std::to_string(view.size()) +
+                                  " values, not the " + std::to_string(frames) +
+                                  " frames that one chunk covers");
+        }
+        for (const float value : view) {
+            if (!std::isfinite(value)) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  std::string(what) +
+                                      " carries a value that is not a finite number");
+            }
+        }
+        return std::vector<double>(view.begin(), view.end());
     }
 
     srt::Expected<std::unique_ptr<srt::ContribExports>>
@@ -312,6 +343,41 @@ namespace otter::beatthis {
                     "the beatthis configuration needs a finite number for minLogit");
             }
             result->post.minLogit = minLogit;
+        }
+
+        const auto &chunking = result->chunking;
+        const auto &post = result->post;
+        const std::pair<const char *, int> positiveCounts[] = {
+            {"frames", chunking.frames},           {"border", chunking.border},
+            {"samples", chunking.samples},         {"hop", chunking.hop},
+            {"reflectPad", chunking.reflectPad},   {"maxpoolWidth", post.maxpoolWidth},
+            {"dedupWidth", post.dedupWidth},
+        };
+        for (const auto &[key, value] : positiveCounts) {
+            if (value <= 0) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  std::string("the beatthis configuration needs a positive ") +
+                                      key);
+            }
+        }
+        // The chunk stride is frames minus twice the border. Computing the comparison in a wider
+        // type rejects any pair whose stride would not fit, and also rejects a border so large
+        // that doubling it overflows int.
+        if (static_cast<long long>(chunking.frames) <= 2LL * chunking.border) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              "the beatthis configuration needs frames greater than twice "
+                              "border");
+        }
+        // The run multiplies reflectPad by four to find the reflected span, so the value must
+        // leave room for that product in int.
+        if (chunking.reflectPad > std::numeric_limits<int>::max() / 4) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              "the beatthis configuration needs reflectPad at most " +
+                                  std::to_string(std::numeric_limits<int>::max() / 4));
+        }
+        if (!std::isfinite(post.fps) || !(post.fps > 0)) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              "the beatthis configuration needs a finite fps greater than zero");
         }
 
         return std::unique_ptr<srt::ContribConfiguration>(result.release());

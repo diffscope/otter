@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -31,6 +32,7 @@
 #include <otter/Api/Tempo/1/TempoApiL1.h>
 
 #include <onnxutil/OnnxSupport.h>
+#include <beatthis/BeatThisOutput.h>
 #include <beatthis/BeatThisInterpreter.h>
 
 #define BOOST_TEST_MAIN
@@ -188,9 +190,10 @@ namespace {
         return clicks(20.0, 0.5);
     }
 
-    // Writes a beatthis package whose configuration sets \a field to the raw JSON text \a value,
+    // Writes a beatthis package whose configuration object is the raw JSON text \a configuration,
     // so that a number a JSON writer would not produce can reach the reader through the parser.
-    void writeBeatThis(const std::filesystem::path &root, const char *field, const char *value) {
+    void writeBeatThisConfiguration(const std::filesystem::path &root,
+                                    const std::string &configuration) {
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root / "inferences" / "tempo");
         {
@@ -209,13 +212,19 @@ namespace {
             declaration
                 << R"({"interface": "org.openvpi.otter.inference.Tempo", "level": 1, )"
                 << R"("variant": "beatthis", "name": "BeatThis", "exports": {"sampleRate": 22050, )"
-                << R"("channelCount": 1}, "configuration": {"model": "./tempo.onnx", ")"
-                << field << R"(": )" << value << "}}";
+                << R"("channelCount": 1}, "configuration": )" << configuration << "}";
         }
         {
             std::ofstream model(root / "inferences" / "tempo" / "tempo.onnx", std::ios::binary);
             model << '\0';
         }
+    }
+
+    // Writes a beatthis package whose configuration adds \a field with the raw JSON text \a
+    // value to the model path.
+    void writeBeatThis(const std::filesystem::path &root, const char *field, const char *value) {
+        writeBeatThisConfiguration(root, std::string(R"({"model": "./tempo.onnx", ")") + field +
+                                              R"(": )" + value + "}");
     }
 
 }
@@ -346,6 +355,124 @@ BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RefusesNonFiniteConfigurationValue
                                 field << " " << value << ": " << refusal.message());
         }
     }
+}
+
+// The chunking and post-processing parameters are checked when the declaration is read, including
+// the defaults of omitted fields. A bad relation would overflow the frame arithmetic or make the
+// chunk stride non-positive, so the package is refused at load.
+BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RefusesInvalidConfigurationValues) {
+    struct Scratch {
+        std::filesystem::path path;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    };
+
+    struct Case {
+        const char *configuration;
+        const char *field;
+    };
+    const Case cases[] = {
+        {R"({"model": "./tempo.onnx", "frames": 10, "border": 5})", "frames"},
+        {R"({"model": "./tempo.onnx", "border": 751})", "frames"},
+        {R"({"model": "./tempo.onnx", "reflectPad": 536870912})", "reflectPad"},
+        {R"({"model": "./tempo.onnx", "reflectPad": 2147483647})", "reflectPad"},
+        {R"({"model": "./tempo.onnx", "frames": 0})", "frames"},
+        {R"({"model": "./tempo.onnx", "border": 0})", "border"},
+        {R"({"model": "./tempo.onnx", "samples": 0})", "samples"},
+        {R"({"model": "./tempo.onnx", "hop": 0})", "hop"},
+        {R"({"model": "./tempo.onnx", "maxpoolWidth": 0})", "maxpoolWidth"},
+        {R"({"model": "./tempo.onnx", "dedupWidth": 0})", "dedupWidth"},
+        {R"({"model": "./tempo.onnx", "fps": 0})", "fps"},
+    };
+
+    Host host;
+    int index = 0;
+    for (const auto &entry : cases) {
+        Scratch scratch{std::filesystem::temp_directory_path() /
+                        ("otter-beatthis-config-" + std::to_string(index++))};
+        writeBeatThisConfiguration(scratch.path, entry.configuration);
+        auto opened = host.unit.openPackage(scratch.path, srt::SynthUnit::Load);
+        BOOST_REQUIRE_MESSAGE(!opened, entry.configuration << " should be refused");
+        const auto refusal = opened.error().rootCause();
+        BOOST_CHECK_MESSAGE(refusal.code() == srt::Error::InvalidFormat,
+                            entry.configuration << ": " << refusal.message());
+        BOOST_CHECK_MESSAGE(refusal.message().find(entry.field) != std::string::npos,
+                            entry.configuration << ": " << refusal.message());
+    }
+
+    // A declaration at the accepted boundaries still loads: frames just above twice border, the
+    // largest reflectPad that leaves room for its product with four, and defaults for the rest.
+    const std::string accepted[] = {
+        R"({"model": "./tempo.onnx", "frames": 13, "border": 6})",
+        R"({"model": "./tempo.onnx", "reflectPad": 536870911})",
+        R"({"model": "./tempo.onnx"})",
+    };
+    for (const auto &configuration : accepted) {
+        Scratch scratch{std::filesystem::temp_directory_path() /
+                        ("otter-beatthis-accepted-" + std::to_string(index++))};
+        writeBeatThisConfiguration(scratch.path, configuration);
+        auto opened = host.unit.openPackage(scratch.path, srt::SynthUnit::Load);
+        BOOST_REQUIRE_MESSAGE(static_cast<bool>(opened),
+                              configuration << ": " << otter::test::why(opened));
+    }
+}
+
+// The model emits one float logit per frame of a chunk. A wrong type, shape or value is a model
+// mismatch instead of a curve that silently leaves frames uncovered or carries NaN into the peak
+// search.
+BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RejectsMalformedModelOutput) {
+    constexpr int FRAMES = 4;
+    const std::vector<float> values{1.0f, 2.0f, 3.0f, 4.0f};
+    auto tensor = ds::Tensor::createFromView<float>(
+        {1, FRAMES}, stdc::array_view<float>(values.data(), values.size()));
+    BOOST_REQUIRE(tensor);
+    auto kept = otter::beatthis::readChunkLogits(tensor.take(), FRAMES, "beat_logits");
+    BOOST_REQUIRE(kept);
+    BOOST_REQUIRE_EQUAL(kept->size(), 4u);
+    BOOST_CHECK_EQUAL((*kept)[2], 3.0);
+
+    auto missing = otter::beatthis::readChunkLogits(nullptr, FRAMES, "beat_logits");
+    BOOST_REQUIRE(!missing);
+    BOOST_CHECK(missing.error().code() == otter::AnalysisError::ModelFailed);
+
+    auto wrongType = ds::Tensor::createScalar<std::int64_t>(1);
+    BOOST_REQUIRE(wrongType);
+    auto wrongTypeResult =
+        otter::beatthis::readChunkLogits(wrongType.take(), FRAMES, "beat_logits");
+    BOOST_REQUIRE(!wrongTypeResult);
+    BOOST_CHECK(wrongTypeResult.error().code() == otter::AnalysisError::ModelMismatch);
+
+    const std::vector<std::vector<std::int64_t>> wrongShapes = {
+        {FRAMES}, {1, FRAMES + 1}, {2, FRAMES},
+    };
+    for (const auto &shape : wrongShapes) {
+        auto wrongShape = ds::Tensor::createFilled<float>(shape, 0.0f);
+        BOOST_REQUIRE(wrongShape);
+        auto wrongShapeResult =
+            otter::beatthis::readChunkLogits(wrongShape.take(), FRAMES, "beat_logits");
+        BOOST_REQUIRE(!wrongShapeResult);
+        BOOST_CHECK(wrongShapeResult.error().code() == otter::AnalysisError::ModelMismatch);
+    }
+
+    auto nanValues = values;
+    nanValues[1] = std::numeric_limits<float>::quiet_NaN();
+    auto nanTensor = ds::Tensor::createFromView<float>(
+        {1, FRAMES}, stdc::array_view<float>(nanValues.data(), nanValues.size()));
+    BOOST_REQUIRE(nanTensor);
+    auto nanResult = otter::beatthis::readChunkLogits(nanTensor.take(), FRAMES, "beat_logits");
+    BOOST_REQUIRE(!nanResult);
+    BOOST_CHECK(nanResult.error().code() == otter::AnalysisError::ModelMismatch);
+    auto infValues = values;
+    infValues[3] = std::numeric_limits<float>::infinity();
+    auto infTensor = ds::Tensor::createFromView<float>(
+        {1, FRAMES}, stdc::array_view<float>(infValues.data(), infValues.size()));
+    BOOST_REQUIRE(infTensor);
+    auto infResult = otter::beatthis::readChunkLogits(infTensor.take(), FRAMES, "beat_logits");
+    BOOST_REQUIRE(!infResult);
+    BOOST_CHECK(infResult.error().code() == otter::AnalysisError::ModelMismatch);
 }
 
 // The release package, when the host fetched one, runs the trained weights. The fixture cases pin

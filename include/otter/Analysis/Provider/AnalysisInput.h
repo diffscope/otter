@@ -69,9 +69,9 @@ namespace otter {
         /// and silent resampling would conceal that the host prepared audio at the wrong rate.
         ///
         /// \a sampleRate and \a channelCount are the values that the model declares, and
-        /// \a maxSegmentDuration is the declared longest span in seconds, 0 indicating no limit. A
-        /// mono span is returned as a view of the samples of \a audio. \a audio must therefore
-        /// outlive the result.
+        /// \a maxSegmentDuration is the longest span in seconds, 0 when the declaration omits the
+        /// limit, and an explicit 0 is rejected by the reader. A mono span is returned as a view
+        /// of the samples of \a audio. \a audio must therefore outlive the result.
         ///
         /// \return The prepared samples. An error with \c FeatureNotSupported if \a channelCount
         /// is not 1. An error with \c InvalidArgument if the span has another sample rate,

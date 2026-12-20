@@ -336,8 +336,9 @@ namespace otter::game {
                 }
 
                 // 6. Lay the notes out on the host's timeline.
-                auto result =
-                    layOut(measured->durations, *estimated, audio.startTime, settings.cutoff);
+                auto result = layOutNotes(measured->durations, estimated->keys,
+                                          estimated->confidences, audio.startTime,
+                                          settings.cutoff);
                 if (!result) {
                     return result.takeError();
                 }
@@ -664,51 +665,6 @@ namespace otter::game {
                 return Estimated{presence.take(), scores.take()};
             }
 
-            // Lays the notes out on the host's timeline, dropping those below the cutoff.
-            //
-            // The model produces the durations in seconds, so the placement is a running sum. The
-            // original implementation converted each duration to ticks at a single tempo, which
-            // quantized the durations and misplaced every note in a score with tempo changes.
-            static srt::Expected<std::unique_ptr<NoteApi::Result>>
-                layOut(const std::vector<float> &durations, const Estimated &estimated,
-                       double startTime, double cutoff) {
-                // The two outputs of the estimator belong to the durations one for one: a shorter
-                // array would silently drop the notes it does not cover instead of reporting what
-                // the model did. A30 assigns an element count that disagrees with another output to
-                // ModelMismatch, and the rmvpe variant refuses the same way.
-                if (estimated.keys.size() != durations.size() ||
-                    estimated.confidences.size() != durations.size()) {
-                    return srt::Error(
-                        otter::AnalysisError::ModelMismatch,
-                        "the estimator model returned " + std::to_string(estimated.keys.size()) +
-                            " keys and " + std::to_string(estimated.confidences.size()) +
-                            " confidences for " + std::to_string(durations.size()) + " durations");
-                }
-                auto result = std::make_unique<NoteApi::Result>();
-                double at = 0;
-                for (std::size_t i = 0; i < durations.size(); ++i) {
-                    const double length = durations[i];
-                    const double confidence = estimated.confidences[i];
-                    // A value that is not a finite number cannot be placed on a timeline: a NaN
-                    // duration moves every later note to a NaN position, and a negative one
-                    // reverses them. Both are reported instead of being laid out.
-                    if (!std::isfinite(length) || length < 0 ||
-                        !std::isfinite(confidence) ||
-                        !std::isfinite(static_cast<double>(estimated.keys[i]))) {
-                        return srt::Error(otter::AnalysisError::ModelMismatch,
-                                          "the estimator model returned a value that is not a "
-                                          "finite number at index " +
-                                              std::to_string(i));
-                    }
-                    if (confidence >= cutoff) {
-                        result->notes.push_back({static_cast<int>(std::lround(estimated.keys[i])),
-                                                 startTime + at, length, confidence});
-                    }
-                    at += length;
-                }
-                return result;
-            }
-
             // Converts the notes known to the caller into the boundary mask that the segmenter
             // takes.
             //
@@ -837,6 +793,67 @@ namespace otter::game {
             return result;
         }
 
+    }
+
+    srt::Expected<std::unique_ptr<NoteApi::Result>>
+        layOutNotes(const std::vector<float> &durations, const std::vector<float> &keys,
+                    const std::vector<float> &confidences, double startTime, double cutoff) {
+        // The two outputs of the estimator belong to the durations one for one: a shorter array
+        // would silently drop the notes it does not cover instead of reporting what the model did.
+        // A30 assigns an element count that disagrees with another output to ModelMismatch, and the
+        // rmvpe variant refuses the same way.
+        if (keys.size() != durations.size() || confidences.size() != durations.size()) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              "the estimator model returned " + std::to_string(keys.size()) +
+                                  " keys and " + std::to_string(confidences.size()) +
+                                  " confidences for " + std::to_string(durations.size()) +
+                                  " durations");
+        }
+        auto result = std::make_unique<NoteApi::Result>();
+        double at = 0;
+        for (std::size_t i = 0; i < durations.size(); ++i) {
+            const double length = durations[i];
+            const double key = keys[i];
+            const double confidence = confidences[i];
+            // A value that is not a finite number cannot be placed on a timeline: a NaN duration
+            // moves every later note to a NaN position, and a negative one reverses them. Both are
+            // reported instead of being laid out.
+            if (!std::isfinite(length) || length < 0 || !std::isfinite(key) ||
+                !std::isfinite(confidence)) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  "the estimator model returned a value that is not a finite "
+                                  "number at index " +
+                                      std::to_string(i));
+            }
+            const double placed = startTime + at;
+            if (!std::isfinite(placed) || !std::isfinite(placed + length)) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  "the estimator model returned durations that do not fit on the "
+                                  "timeline at index " +
+                                      std::to_string(i));
+            }
+            // The contract defines the key as a MIDI note number and the confidence as a value in
+            // the inclusive range from 0 to 1. Checking the key before rounding also keeps the
+            // conversion to int inside its range.
+            if (key < 0 || key > 127) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  "the estimator model returned the key " +
+                                      std::to_string(key) + " at index " + std::to_string(i) +
+                                      ", outside the MIDI range from 0 to 127");
+            }
+            if (confidence < 0 || confidence > 1) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  "the estimator model returned the confidence " +
+                                      std::to_string(confidence) + " at index " +
+                                      std::to_string(i) + ", outside the range from 0 to 1");
+            }
+            if (confidence >= cutoff) {
+                result->notes.push_back(
+                    {static_cast<int>(std::lround(key)), placed, length, confidence});
+            }
+            at += length;
+        }
+        return result;
     }
 
     srt::Expected<std::unique_ptr<srt::ContribExports>>

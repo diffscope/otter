@@ -5,6 +5,8 @@
 #include <limits>
 #include <utility>
 
+#include <otter/Analysis/AnalysisError.h>
+
 namespace otter::hfa {
 
     namespace {
@@ -178,7 +180,7 @@ namespace otter::hfa {
         // \param[out] phoneIndices one entry per decoded phone, indexing into \a phonemeIds.
         // \param[out] phoneFrames  index of the frame each decoded phone started on.
         // \param[out] frameConfidence per-frame confidence along the chosen path.
-        // \returns An empty value, or \c srt::Error::InvalidArgument if the logits cover fewer
+        // \returns An empty value, or \c AnalysisError::ModelMismatch if the logits cover fewer
         //          frames than \a T.
         srt::Expected<void> decodeFrames(const std::vector<int> &phonemeIds,
                                          const int separatorClass,
@@ -197,7 +199,7 @@ namespace otter::hfa {
             // instead, because the condition indicates that the caller's frame count and the
             // logits disagree.
             if (probLog.empty() || probLog[0].size() < static_cast<std::size_t>(T)) {
-                return srt::Error(srt::Error::InvalidArgument,
+                return srt::Error(otter::AnalysisError::ModelMismatch,
                                   "the phoneme logits hold " +
                                       std::to_string(probLog.empty() ? 0 : probLog[0].size()) +
                                       " frames, fewer than the " + std::to_string(T) +
@@ -486,7 +488,7 @@ namespace otter::hfa {
         }
 
         if (phFrameLogits.empty()) {
-            return srt::Error(srt::Error::InvalidArgument, "ph_frame_logits is empty");
+            return srt::Error(otter::AnalysisError::ModelMismatch, "ph_frame_logits is empty");
         }
 
         // Invariant: every class row of ph_frame_logits holds at least numFrames entries, and the
@@ -505,17 +507,26 @@ namespace otter::hfa {
         for (std::size_t v = 0; v < phFrameLogits.size(); ++v) {
             if (phFrameLogits[v].size() < frameCountSize) {
                 return srt::Error(
-                    srt::Error::InvalidArgument,
+                    otter::AnalysisError::ModelMismatch,
                     "ph_frame_logits row " + std::to_string(v) + " holds " +
                         std::to_string(phFrameLogits[v].size()) + " frames, fewer than the " +
                         std::to_string(numFrames) + " frames that the audio length requires");
             }
         }
         if (phFrameLogits.size() < requiredRows) {
-            return srt::Error(srt::Error::InvalidArgument,
+            return srt::Error(otter::AnalysisError::ModelMismatch,
                               "ph_frame_logits holds " + std::to_string(phFrameLogits.size()) +
                                   " class rows, fewer than the " + std::to_string(requiredRows) +
                                   " rows that the vocabulary's highest class index requires");
+        }
+        for (const auto &row : phFrameLogits) {
+            for (const float value : row) {
+                if (!std::isfinite(value)) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "ph_frame_logits carries a value that is not a finite "
+                                      "number");
+                }
+            }
         }
 
         // The reference also runs a softmax here and keeps the result as its per-frame
@@ -548,16 +559,22 @@ namespace otter::hfa {
         const auto probLog = logSoftmax2d(frameLogits);
 
         if (phEdgeLogits.empty()) {
-            return srt::Error(srt::Error::InvalidArgument, "ph_edge_logits is empty");
+            return srt::Error(otter::AnalysisError::ModelMismatch, "ph_edge_logits is empty");
         }
 
         std::vector<float> edgeLogits = std::move(phEdgeLogits);
         // The contract requires one edge logit per frame, in both directions: a shorter array
         // would be indexed past its end by the decode.
         if (edgeLogits.size() < static_cast<std::size_t>(numFrames)) {
-            return srt::Error(srt::Error::InvalidArgument,
+            return srt::Error(otter::AnalysisError::ModelMismatch,
                               "ph_edge_logits holds " + std::to_string(edgeLogits.size()) +
                                   " values for " + std::to_string(numFrames) + " frames");
+        }
+        for (const float value : edgeLogits) {
+            if (!std::isfinite(value)) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  "ph_edge_logits carries a value that is not a finite number");
+            }
         }
         if (edgeLogits.size() > static_cast<std::size_t>(numFrames)) {
             edgeLogits.resize(numFrames);
@@ -636,7 +653,7 @@ namespace otter::hfa {
         // silent out-of-range read would place a phone at an undefined time.
         const std::size_t phoneCount = phoneIndices.size();
         if (phoneCount + 1 > phoneTime.size()) {
-            return srt::Error(srt::Error::InvalidArgument,
+            return srt::Error(otter::AnalysisError::ModelMismatch,
                               "the alignment decoded " + std::to_string(phoneCount) +
                                   " phonemes from " + std::to_string(numFrames) +
                                   " frames, which yields no span for the last of them");

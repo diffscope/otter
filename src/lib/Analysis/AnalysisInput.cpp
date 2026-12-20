@@ -1,5 +1,7 @@
 #include <otter/Analysis/Provider/AnalysisInput.h>
 
+#include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -38,7 +40,22 @@ namespace otter {
                                   " samples, which is not a whole number of " +
                                   std::to_string(audio.channelCount) + " channel frames");
         }
-        if (maxSegmentDuration > 0 && audio.duration() > maxSegmentDuration) {
+        if (!std::isfinite(audio.startTime)) {
+            return srt::Error(srt::Error::InvalidArgument, "the audio start time is not finite");
+        }
+        const double duration = audio.duration();
+        if (!std::isfinite(duration) || duration < 0) {
+            return srt::Error(srt::Error::InvalidArgument,
+                              "the audio duration is not finite or is negative");
+        }
+        // Reject a span whose end would leave the double range. The subtraction form also catches
+        // a start time so close to the maximum that adding the duration is rounded back to it.
+        if (!std::isfinite(audio.startTime + duration) ||
+            duration > std::numeric_limits<double>::max() - audio.startTime) {
+            return srt::Error(srt::Error::InvalidArgument,
+                              "the audio span does not end at a finite time");
+        }
+        if (maxSegmentDuration > 0 && duration > maxSegmentDuration) {
             return srt::Error(srt::Error::InvalidArgument, "this model accepts at most " +
                                                                std::to_string(maxSegmentDuration) +
                                                                " seconds in one execution");

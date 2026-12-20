@@ -1,3 +1,4 @@
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -45,6 +46,34 @@ BOOST_AUTO_TEST_CASE(mono_is_borrowed_stereo_is_averaged_and_invalid_audio_is_re
     BOOST_CHECK(!otter::PreparedSamples::prepare(audio, 100, 1, 0.001));
     audio.samples.pop_back();
     BOOST_CHECK(!otter::PreparedSamples::prepare(audio, 100, 1, 0));
+}
+
+BOOST_AUTO_TEST_CASE(a_non_finite_or_overflowing_start_time_is_rejected) {
+    Common::AudioSegment audio;
+    audio.sampleRate = 100;
+    audio.channelCount = 1;
+    audio.samples = {1, 3, 5, 7};
+    for (const double startTime :
+         {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity()}) {
+        audio.startTime = startTime;
+        auto prepared = otter::PreparedSamples::prepare(audio, 100, 1, 0);
+        BOOST_REQUIRE(!prepared);
+        BOOST_CHECK(prepared.error().code() == srt::Error::InvalidArgument);
+        BOOST_CHECK(prepared.error().message().find("start time") != std::string::npos);
+    }
+
+    // A finite start time that leaves no room for the duration in a double is rejected as well.
+    audio.startTime = std::numeric_limits<double>::max();
+    auto overflowed = otter::PreparedSamples::prepare(audio, 100, 1, 0);
+    BOOST_REQUIRE(!overflowed);
+    BOOST_CHECK(overflowed.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(overflowed.error().message().find("end at a finite time") != std::string::npos);
+
+    // A finite start time inside the double range is still accepted.
+    audio.startTime = 12.5;
+    auto accepted = otter::PreparedSamples::prepare(audio, 100, 1, 0);
+    BOOST_REQUIRE(accepted);
 }
 
 BOOST_AUTO_TEST_CASE(knobs_distinguish_ignored_default_and_supplied_values) {

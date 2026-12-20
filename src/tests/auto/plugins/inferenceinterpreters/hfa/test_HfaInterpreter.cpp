@@ -9,9 +9,11 @@
 // host's timeline in seconds, the knobs reach the decode, and the declaration is checked against
 // the models it names.
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,6 +28,7 @@
 #include <otter/Api/Align/1/AlignApiL1.h>
 
 #include <onnxutil/OnnxSupport.h>
+#include <hfa/HfaOutputs.h>
 #include <hfa/HfaInterpreter.h>
 
 #define BOOST_TEST_MAIN
@@ -553,6 +556,53 @@ BOOST_AUTO_TEST_CASE(test_HfaInterpreter_RefusesAudioShorterThanAFrame) {
     BOOST_REQUIRE(!refused);
     BOOST_CHECK(refused.error().code() == srt::Error::InvalidArgument);
     BOOST_CHECK(refused.error().message().find("one frame") != std::string::npos);
+}
+
+// The classifier outputs are read before decoding. A tensor that exists but has another type,
+// shape or element count, or that carries a non-finite value, is a model mismatch rather than a
+// missing output, and it is rejected before the decoders can propagate it.
+BOOST_AUTO_TEST_CASE(test_HfaInterpreter_RejectsUnreadableModelOutputs) {
+    auto valid = ds::Tensor::createFilled<float>({1, 2, 4}, 0.0f);
+    BOOST_REQUIRE(valid);
+    auto read = otter::hfa::readClassFrames(valid.take(), "ph_frame_logits");
+    BOOST_REQUIRE(read);
+    BOOST_REQUIRE_EQUAL(read->size(), 2u);
+    BOOST_REQUIRE_EQUAL((*read)[0].size(), 4u);
+
+    auto missing = otter::hfa::readClassFrames(nullptr, "ph_frame_logits");
+    BOOST_REQUIRE(!missing);
+    BOOST_CHECK(missing.error().code() == otter::AnalysisError::ModelFailed);
+
+    auto wrongType = ds::Tensor::createScalar<std::int64_t>(1);
+    BOOST_REQUIRE(wrongType);
+    auto wrongTypeRead = otter::hfa::readClassFrames(wrongType.take(), "ph_frame_logits");
+    BOOST_REQUIRE(!wrongTypeRead);
+    BOOST_CHECK(wrongTypeRead.error().code() == otter::AnalysisError::ModelMismatch);
+
+    auto wrongShape = ds::Tensor::createFilled<float>({2, 4}, 0.0f);
+    BOOST_REQUIRE(wrongShape);
+    auto wrongShapeRead = otter::hfa::readClassFrames(wrongShape.take(), "ph_frame_logits");
+    BOOST_REQUIRE(!wrongShapeRead);
+    BOOST_CHECK(wrongShapeRead.error().code() == otter::AnalysisError::ModelMismatch);
+
+    const std::vector<float> nanValues(8, 0.0f);
+    std::vector<float> badValues = nanValues;
+    badValues[3] = std::numeric_limits<float>::quiet_NaN();
+    auto nanTensor = ds::Tensor::createFromView<float>(
+        {1, 2, 4}, stdc::array_view<float>(badValues.data(), badValues.size()));
+    BOOST_REQUIRE(nanTensor);
+    auto nanRead = otter::hfa::readClassFrames(nanTensor.take(), "ph_frame_logits");
+    BOOST_REQUIRE(!nanRead);
+    BOOST_CHECK(nanRead.error().code() == otter::AnalysisError::ModelMismatch);
+
+    std::vector<float> infValues = nanValues;
+    infValues[5] = std::numeric_limits<float>::infinity();
+    auto infTensor = ds::Tensor::createFromView<float>(
+        {1, 2, 4}, stdc::array_view<float>(infValues.data(), infValues.size()));
+    BOOST_REQUIRE(infTensor);
+    auto infRead = otter::hfa::readClassFrames(infTensor.take(), "ph_frame_logits");
+    BOOST_REQUIRE(!infRead);
+    BOOST_CHECK(infRead.error().code() == otter::AnalysisError::ModelMismatch);
 }
 
 // A stop requested before or after the model makes the execution report Cancelled and no

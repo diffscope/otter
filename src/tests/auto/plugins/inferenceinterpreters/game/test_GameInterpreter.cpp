@@ -7,6 +7,7 @@
 // zeros.
 
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -435,6 +436,53 @@ BOOST_AUTO_TEST_CASE(test_GameInterpreter_ReportsACancellation) {
     auto produced = analyzer->start(again);
     BOOST_CHECK_MESSAGE(static_cast<bool>(produced), otter::test::why(produced));
     BOOST_CHECK_EQUAL(analyzer->state(), srt::ITask::Succeeded);
+}
+
+// The estimator outputs become notes only when every value is in the range that the contract
+// defines. A key is a MIDI note number, a confidence lies in the inclusive range from 0 to 1, and
+// the three arrays belong to one note each.
+BOOST_AUTO_TEST_CASE(test_GameInterpreter_LaysOutOnlyValidEstimatorValues) {
+    const std::vector<float> durations{0.25f, 0.5f};
+    const std::vector<float> keys{60.0f, 127.0f};
+    const std::vector<float> confidences{0.5f, 1.0f};
+    auto laidOut = otter::game::layOutNotes(durations, keys, confidences, 10.0, 0.2);
+    BOOST_REQUIRE(laidOut);
+    auto result = laidOut.take();
+    BOOST_REQUIRE_EQUAL(result->notes.size(), 2u);
+    BOOST_CHECK_EQUAL(result->notes[0].key, 60);
+    BOOST_CHECK_CLOSE(result->notes[0].start, 10.0, 1e-9);
+    BOOST_CHECK_CLOSE(result->notes[0].duration, 0.25, 1e-6);
+    BOOST_CHECK_CLOSE(result->notes[0].confidence, 0.5, 1e-6);
+    BOOST_CHECK_EQUAL(result->notes[1].key, 127);
+    BOOST_CHECK_CLOSE(result->notes[1].start, 10.25, 1e-9);
+
+    const auto mismatch =
+        [&durations](const std::vector<float> &badKeys,
+                     const std::vector<float> &badConfidences) {
+            return otter::game::layOutNotes(durations, badKeys, badConfidences, 0.0, 0.2);
+        };
+
+    const std::vector<double> badKeys{std::numeric_limits<double>::quiet_NaN(),
+                                      std::numeric_limits<double>::infinity(), -0.1,
+                                      127.1, 128.0};
+    for (const double key : badKeys) {
+        const std::vector<float> attemptedKeys{static_cast<float>(key), 60.0f};
+        auto refused = mismatch(attemptedKeys, confidences);
+        BOOST_REQUIRE(!refused);
+        BOOST_CHECK(refused.error().code() == otter::AnalysisError::ModelMismatch);
+    }
+    const std::vector<double> badConfidences{std::numeric_limits<double>::quiet_NaN(),
+                                             std::numeric_limits<double>::infinity(), -0.01,
+                                             1.01};
+    for (const double confidence : badConfidences) {
+        const std::vector<float> attemptedConfidences{static_cast<float>(confidence), 0.5f};
+        auto refused = mismatch(keys, attemptedConfidences);
+        BOOST_REQUIRE(!refused);
+        BOOST_CHECK(refused.error().code() == otter::AnalysisError::ModelMismatch);
+    }
+    auto unequalKeys = mismatch({60.0f}, confidences);
+    BOOST_REQUIRE(!unequalKeys);
+    BOOST_CHECK(unequalKeys.error().code() == otter::AnalysisError::ModelMismatch);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

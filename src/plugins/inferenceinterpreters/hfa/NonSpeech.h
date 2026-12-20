@@ -28,9 +28,10 @@ namespace otter::hfa {
         ///        in place, so a caller that no longer needs it moves it in
         /// \param labels the classes to report, in the order of the result
         /// \param wavLength length of the audio in seconds, used to clip the last frames
-        /// \return The spans of every class in \p labels, or \c srt::Error::InvalidArgument if
-        ///         \p logits is empty, has fewer frames than \p wavLength requires, or a label is
-        ///         not a class of the model. An empty \p labels yields an empty result.
+        /// \return The spans of every class in \p labels, or \c srt::Error::InvalidArgument if a
+        ///         label is not a class of the model. Returns \c AnalysisError::ModelMismatch if
+        ///         \p logits is empty, has fewer frames than \p wavLength requires or carries a
+        ///         non-finite value. An empty \p labels yields an empty result.
         srt::Expected<std::vector<Word>> decode(std::vector<std::vector<float>> logits,
                                                 double wavLength,
                                                 const std::vector<std::string> &labels) const;

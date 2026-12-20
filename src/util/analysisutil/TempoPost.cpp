@@ -68,15 +68,20 @@ namespace otter::tempo {
 
     std::vector<int> chunkStarts(int frames, const Chunking &chunking) {
         std::vector<int> starts;
-        const int step = chunking.frames - 2 * chunking.border;
+        const long long step = static_cast<long long>(chunking.frames) -
+                               2LL * static_cast<long long>(chunking.border);
         if (frames <= 0 || step <= 0) {
             return starts;
         }
-        for (int start = -chunking.border; start < frames - chunking.border; start += step) {
-            starts.push_back(start);
+        const long long end = static_cast<long long>(frames) - chunking.border;
+        for (long long start = -static_cast<long long>(chunking.border); start < end;
+             start += step) {
+            starts.push_back(static_cast<int>(start));
         }
-        if (frames > step && !starts.empty()) {
-            starts.back() = frames - (chunking.frames - chunking.border);
+        if (static_cast<long long>(frames) > step && !starts.empty()) {
+            starts.back() = static_cast<int>(static_cast<long long>(frames) -
+                                             (static_cast<long long>(chunking.frames) -
+                                              chunking.border));
         }
         return starts;
     }
@@ -104,17 +109,19 @@ namespace otter::tempo {
         for (std::size_t k = count; k-- > 0;) {
             const int start = starts[k];
             const auto &prediction = predictions[k];
-            const int lo = start + chunking.border;
-            const int hi = start + chunking.frames - chunking.border;
-            const int first = std::max(lo, 0);
-            const int last = std::min(hi, frames);
+            const long long lo = static_cast<long long>(start) + chunking.border;
+            const long long hi =
+                static_cast<long long>(start) + chunking.frames - chunking.border;
+            const long long first = std::max<long long>(lo, 0);
+            const long long last = std::min<long long>(hi, frames);
             if (last <= first) {
                 continue;
             }
-            for (int frame = first; frame < last; ++frame) {
-                const auto index = static_cast<std::size_t>(frame - start);
-                if (index < prediction.size()) {
-                    piece[static_cast<std::size_t>(frame)] = prediction[index];
+            for (long long frame = first; frame < last; ++frame) {
+                const long long index = frame - start;
+                if (index >= 0 && static_cast<std::size_t>(index) < prediction.size()) {
+                    piece[static_cast<std::size_t>(frame)] =
+                        prediction[static_cast<std::size_t>(index)];
                 }
             }
         }

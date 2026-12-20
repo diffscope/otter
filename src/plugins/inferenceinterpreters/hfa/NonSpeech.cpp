@@ -6,6 +6,8 @@
 #include <iterator>
 #include <utility>
 
+#include <otter/Analysis/AnalysisError.h>
+
 namespace otter::hfa {
 
     namespace {
@@ -52,8 +54,17 @@ namespace otter::hfa {
             return result;
         }
         if (logits.empty()) {
-            return srt::Error(srt::Error::InvalidArgument,
+            return srt::Error(otter::AnalysisError::ModelMismatch,
                               "the non-speech decoder was given no classes");
+        }
+        for (const auto &frames : logits) {
+            for (const float value : frames) {
+                if (!std::isfinite(value)) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the non-speech logits carry a value that is not a finite "
+                                      "number");
+                }
+            }
         }
 
         // One curve per class. The model may produce more frames than the audio covers, as a pass
@@ -71,7 +82,7 @@ namespace otter::hfa {
                 // The length measured by the caller disagrees with the model output. The spans
                 // would be placed at times beyond the audio they describe, so the mismatch is
                 // reported instead of being trimmed into a plausible result.
-                return srt::Error(srt::Error::InvalidArgument,
+                return srt::Error(otter::AnalysisError::ModelMismatch,
                                   "the non-speech logits carry " + std::to_string(frames.size()) +
                                       " frames, fewer than the " + std::to_string(numFrames) +
                                       " frames computed from the audio length");

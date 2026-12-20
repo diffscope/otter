@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,11 +69,11 @@ namespace {
         }
     };
 
-    CommonApi::AudioSegment tone(double seconds) {
+    CommonApi::AudioSegment tone(double seconds, float amplitude = 0.5f) {
         CommonApi::AudioSegment audio;
         audio.sampleRate = RATE;
         audio.channelCount = 1;
-        audio.samples.assign(static_cast<std::size_t>(seconds * RATE), 0.5f);
+        audio.samples.assign(static_cast<std::size_t>(seconds * RATE), amplitude);
         return audio;
     }
 
@@ -159,6 +161,82 @@ BOOST_AUTO_TEST_CASE(test_KeyInterpreter_OrdersTheAlternatesByConfidence) {
         BOOST_CHECK(result->alternatives[i].tonic != result->key.tonic ||
                     result->alternatives[i].mode != result->key.mode);
     }
+}
+
+// A span of digital silence carries no key. The provider reports the empty key and no alternates
+// rather than the best class of logits that have nothing to rank.
+BOOST_AUTO_TEST_CASE(test_KeyInterpreter_ReportsNoKeyForSilence) {
+    Host host;
+    auto analyzer = host.open();
+
+    KeyApi::StartInput input;
+    input.audio = tone(10.0, 0.0f);
+
+    auto produced = analyzer->start(input);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(produced), otter::test::why(produced));
+    auto result = produced.take();
+
+    BOOST_CHECK(result->key.tonic.empty());
+    BOOST_CHECK(result->key.mode == KeyApi::Mode::Major);
+    BOOST_CHECK_EQUAL(result->key.confidence, 0.0);
+    BOOST_CHECK(result->alternatives.empty());
+    BOOST_CHECK_EQUAL(analyzer->state(), srt::ITask::Succeeded);
+}
+
+// A span above the digital silence threshold still reports the best class of the model, even when
+// its samples are far quieter than a recording. The silence test must not replace the model's
+// answer for quiet audio.
+BOOST_AUTO_TEST_CASE(test_KeyInterpreter_ReportsTheBestKeyForQuietAudio) {
+    Host host;
+    auto analyzer = host.open();
+
+    KeyApi::StartInput input;
+    input.audio = tone(10.0, 1e-4f);
+
+    auto produced = analyzer->start(input);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(produced), otter::test::why(produced));
+    auto result = produced.take();
+
+    BOOST_CHECK_EQUAL(result->key.tonic, "C");
+    BOOST_CHECK(result->key.mode == KeyApi::Mode::Major);
+    BOOST_CHECK_GT(result->key.confidence, 0.0);
+    BOOST_REQUIRE_EQUAL(result->alternatives.size(), 3u);
+}
+
+// The declaration may list each key once. A repeated label is refused where the declaration is
+// read, before any audio is analyzed.
+BOOST_AUTO_TEST_CASE(test_KeyInterpreter_RefusesDuplicateLabels) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "otter-test-k10-duplicate-labels";
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::copy(fs::path(OTTER_TEST_FIXTURE_DIR) / "fixture-key", root, fs::copy_options::recursive);
+
+    const auto declarationPath = root / "inferences" / "key" / "inference.json";
+    std::string original;
+    {
+        std::ifstream declarationFile(declarationPath, std::ios::binary);
+        original.assign(std::istreambuf_iterator<char>(declarationFile),
+                        std::istreambuf_iterator<char>());
+    }
+    BOOST_REQUIRE(!original.empty());
+    const std::string label = "\"C/minor\"";
+    const auto at = original.find(label);
+    BOOST_REQUIRE(at != std::string::npos);
+    std::string duplicated = original;
+    duplicated.replace(at, label.size(), "\"C/major\"");
+    {
+        std::ofstream output(declarationPath, std::ios::binary | std::ios::trunc);
+        output << duplicated;
+    }
+
+    Host host;
+    auto opened = host.unit.openPackage(root, srt::SynthUnit::Load);
+    BOOST_REQUIRE(!opened);
+    const auto error = opened.error().rootCause();
+    BOOST_CHECK(error.code() == srt::Error::InvalidFormat);
+    BOOST_CHECK(error.message().find("C/major") != std::string::npos);
+    fs::remove_all(root, ignored);
 }
 
 BOOST_AUTO_TEST_CASE(test_KeyInterpreter_RefusesASpanTooShortToCarryAKey) {

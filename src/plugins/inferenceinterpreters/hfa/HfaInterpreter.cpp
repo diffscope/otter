@@ -18,7 +18,9 @@
 // before any analysis.
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -43,6 +45,7 @@
 
 #include "Aligner.h"
 #include "G2p.h"
+#include "HfaOutputs.h"
 #include "NonSpeech.h"
 #include <onnxutil/OnnxSupport.h>
 
@@ -78,8 +81,6 @@ namespace otter::hfa {
 
         // The language separator the model's phoneme labels carry, as in <tt>zh/a</tt>.
         constexpr char LANGUAGE_SEPARATOR = '/';
-
-        using otter::onnx::TensorPtr;
 
         // Reads an array of strings, empty ones included.
         //
@@ -179,10 +180,11 @@ namespace otter::hfa {
                                   "the model's vocab.json carries no vocab object");
             }
             for (const auto &[label, index] : vocabulary->second.toObject()) {
-                if (!index.isInt() || index.toInt() < 0) {
+                if (!index.isInt() || index.toInt() < 0 ||
+                    index.toInt() > std::numeric_limits<int>::max()) {
                     return srt::Error(srt::Error::InvalidFormat,
                                       "the vocabulary entry " + label +
-                                          " is not a non-negative integer");
+                                          " is not a non-negative integer that fits in an int");
                 }
                 facts.vocabulary.emplace(label, static_cast<int>(index.toInt()));
             }
@@ -279,46 +281,6 @@ namespace otter::hfa {
             // language. A language that the configuration maps but the exports omit is not loaded.
             std::map<std::string, otter::hfa::G2p> dictionaries;
         };
-
-        // Reads a [1, classes, frames] tensor as one row of frames per class.
-        //
-        // Both classifiers return that shape, and the decode requires one row per class: the
-        // reference processes the classes of one frame at a time, and this layout allows the mask
-        // and the softmax over classes to operate on rows instead of gathering scattered values.
-        //
-        // \return One row per class, or \c AnalysisError::ModelFailed if \a tensor is null and
-        //         \c AnalysisError::ModelMismatch if it is not a float tensor of shape
-        //         [1, classes, frames] with a matching element count.
-        srt::Expected<std::vector<std::vector<float>>> readClassFrames(const TensorPtr &tensor,
-                                                                       const char *what) {
-            if (!tensor) {
-                return srt::Error(otter::AnalysisError::ModelFailed,
-                                  std::string(what) + " is missing");
-            }
-            if (tensor->dataType() != ds::ITensor::Float) {
-                return srt::Error(otter::AnalysisError::ModelMismatch,
-                                  std::string(what) + " is not a float tensor");
-            }
-            const auto shape = tensor->shape();
-            if (shape.size() != 3 || shape[0] != 1) {
-                return srt::Error(otter::AnalysisError::ModelMismatch,
-                                  std::string(what) + " is not a [1, classes, frames] tensor");
-            }
-            const auto classes = static_cast<std::size_t>(shape[1]);
-            const auto frames = static_cast<std::size_t>(shape[2]);
-            const auto view = tensor->view<float>();
-            if (classes == 0 || frames == 0 || view.size() != classes * frames) {
-                return srt::Error(otter::AnalysisError::ModelMismatch,
-                                  std::string(what) + " carries " + std::to_string(view.size()) +
-                                      " values, not " + std::to_string(classes * frames));
-            }
-            std::vector<std::vector<float>> result(classes, std::vector<float>(frames));
-            for (std::size_t index = 0; index < classes; ++index) {
-                std::copy_n(view.begin() + static_cast<std::ptrdiff_t>(index * frames), frames,
-                            result[index].begin());
-            }
-            return result;
-        }
 
         class HfaExecutive : public otter::onnx::OnnxExecutive<AlignApi::Executive> {
         public:
@@ -644,6 +606,13 @@ namespace otter::hfa {
                     return edges.takeError();
                 }
                 result.edges = edges.take();
+                for (const float value : result.edges) {
+                    if (!std::isfinite(value)) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          std::string(tensors::PH_EDGE_LOGITS) +
+                                              " carries a value that is not a finite number");
+                    }
+                }
                 auto nonSpeech =
                     readClassFrames(outputs.at(tensors::CVNT_LOGITS), tensors::CVNT_LOGITS);
                 if (!nonSpeech) {
@@ -898,6 +867,43 @@ namespace otter::hfa {
             return result;
         }
 
+    }
+
+    srt::Expected<std::vector<std::vector<float>>>
+        readClassFrames(const otter::onnx::TensorPtr &tensor, const char *what) {
+        if (!tensor) {
+            return srt::Error(otter::AnalysisError::ModelFailed, std::string(what) + " is missing");
+        }
+        if (tensor->dataType() != ds::ITensor::Float) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " is not a float tensor");
+        }
+        const auto shape = tensor->shape();
+        if (shape.size() != 3 || shape[0] != 1) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " is not a [1, classes, frames] tensor");
+        }
+        const auto classes = static_cast<std::size_t>(shape[1]);
+        const auto frames = static_cast<std::size_t>(shape[2]);
+        const auto view = tensor->view<float>();
+        if (classes == 0 || frames == 0 || view.size() != classes * frames) {
+            return srt::Error(otter::AnalysisError::ModelMismatch,
+                              std::string(what) + " carries " + std::to_string(view.size()) +
+                                  " values, not " + std::to_string(classes * frames));
+        }
+        for (const float value : view) {
+            if (!std::isfinite(value)) {
+                return srt::Error(otter::AnalysisError::ModelMismatch,
+                                  std::string(what) +
+                                      " carries a value that is not a finite number");
+            }
+        }
+        std::vector<std::vector<float>> result(classes, std::vector<float>(frames));
+        for (std::size_t index = 0; index < classes; ++index) {
+            std::copy_n(view.begin() + static_cast<std::ptrdiff_t>(index * frames), frames,
+                        result[index].begin());
+        }
+        return result;
     }
 
     srt::Expected<std::unique_ptr<srt::ContribExports>>

@@ -77,8 +77,9 @@ namespace otter::hfa {
         /// \param wavLength length of the audio in seconds. Audio shorter than one frame is
         ///        rejected, because no word can be placed in it
         /// \return The decoded words, or \c srt::Error::InvalidArgument if a phoneme of \p phrase
-        ///         is not in the vocabulary, the audio is shorter than one frame, the logits are
-        ///         empty, ragged, shorter than the audio or missing a vocabulary class row, or the
+        ///         is not in the vocabulary or the audio is shorter than one frame. Returns
+        ///         \c AnalysisError::ModelMismatch if the logits are empty, ragged, shorter than
+        ///         the audio, missing a vocabulary class row or carry a non-finite value, or the
         ///         decode yields more phonemes than frames.
         ///
         /// The separators are excluded from the words because they represent the gaps between

@@ -1,6 +1,8 @@
+#include <limits>
 #include <string>
 #include <vector>
 
+#include <otter/Analysis/AnalysisError.h>
 #include <hfa/Aligner.h>
 
 #define BOOST_TEST_MAIN
@@ -57,7 +59,14 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     BOOST_CHECK(unknown.error().code() == srt::Error::InvalidArgument);
     auto empty = aligner.decode({}, {}, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!empty);
-    BOOST_CHECK(empty.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(empty.error().code() == otter::AnalysisError::ModelMismatch);
+
+    // Audio shorter than one frame is a host input error rather than a model output error.
+    const std::vector<std::vector<float>> validFrames(2, std::vector<float>(100, 0.0f));
+    const std::vector<float> validEdges(100, 0.0f);
+    auto shortAudio = aligner.decode(validFrames, validEdges, {{"a"}, {"word"}, {0}}, 0.0);
+    BOOST_REQUIRE(!shortAudio);
+    BOOST_CHECK(shortAudio.error().code() == srt::Error::InvalidArgument);
 
     // Edge logits shorter than the frames the audio yields are refused instead of being indexed
     // past their end by the decode.
@@ -65,7 +74,7 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     const std::vector<float> shortEdges(99, 0.0f);
     auto shortEdgesResult = aligner.decode(frames, shortEdges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!shortEdgesResult);
-    BOOST_CHECK(shortEdgesResult.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(shortEdgesResult.error().code() == otter::AnalysisError::ModelMismatch);
 
     // A class row shorter than the frames the audio yields is refused instead of being padded
     // with -inf, whether it is empty or only a little short.
@@ -74,19 +83,19 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
         std::vector<float>(100, 0.0f), std::vector<float>(99, 0.0f)};
     auto shortRowResult = aligner.decode(shortSecondRow, edges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!shortRowResult);
-    BOOST_CHECK(shortRowResult.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(shortRowResult.error().code() == otter::AnalysisError::ModelMismatch);
 
     const std::vector<std::vector<float>> emptySecondRow{
         std::vector<float>(100, 0.0f), {}};
     auto emptyRowResult = aligner.decode(emptySecondRow, edges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!emptyRowResult);
-    BOOST_CHECK(emptyRowResult.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(emptyRowResult.error().code() == otter::AnalysisError::ModelMismatch);
 
     // A vocabulary class without a row is refused instead of decoding from -inf logits.
     const std::vector<std::vector<float>> missingRow{std::vector<float>(100, 0.0f)};
     auto missingRowResult = aligner.decode(missingRow, edges, {{"a"}, {"word"}, {0}}, 1);
     BOOST_REQUIRE(!missingRowResult);
-    BOOST_CHECK(missingRowResult.error().code() == srt::Error::InvalidArgument);
+    BOOST_CHECK(missingRowResult.error().code() == otter::AnalysisError::ModelMismatch);
 
     // Rows and edges that carry the padded frames the model produces beyond the audio are
     // accepted and trimmed to the audio's frame count.
@@ -102,4 +111,32 @@ BOOST_AUTO_TEST_CASE(frame_count_and_decode_validation_need_no_model) {
     auto sharedResult = sharedClass.decode(sharedFrames, edges,
                                            {{"SP", "a", "SP"}, {"word"}, {-1, 0, -1}}, 1);
     BOOST_REQUIRE(sharedResult);
+
+    // A model output that carries a non-finite number would reach the log-softmax and the Viterbi
+    // pass, so it is refused before decoding.
+    const std::vector<std::vector<float>> infiniteRow{
+        std::vector<float>(100, 0.0f), std::vector<float>(100, 0.0f)};
+    std::vector<std::vector<float>> nanFrames = infiniteRow;
+    nanFrames[1][5] = std::numeric_limits<float>::quiet_NaN();
+    auto nanFramesResult = aligner.decode(nanFrames, edges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!nanFramesResult);
+    BOOST_CHECK(nanFramesResult.error().code() == otter::AnalysisError::ModelMismatch);
+
+    std::vector<std::vector<float>> infFrames = infiniteRow;
+    infFrames[0][0] = std::numeric_limits<float>::infinity();
+    auto infFramesResult = aligner.decode(infFrames, edges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!infFramesResult);
+    BOOST_CHECK(infFramesResult.error().code() == otter::AnalysisError::ModelMismatch);
+
+    std::vector<float> nanEdges = edges;
+    nanEdges[7] = std::numeric_limits<float>::quiet_NaN();
+    auto nanEdgesResult = aligner.decode(frames, nanEdges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!nanEdgesResult);
+    BOOST_CHECK(nanEdgesResult.error().code() == otter::AnalysisError::ModelMismatch);
+
+    std::vector<float> infEdges = edges;
+    infEdges[3] = std::numeric_limits<float>::infinity();
+    auto infEdgesResult = aligner.decode(frames, infEdges, {{"a"}, {"word"}, {0}}, 1);
+    BOOST_REQUIRE(!infEdgesResult);
+    BOOST_CHECK(infEdgesResult.error().code() == otter::AnalysisError::ModelMismatch);
 }

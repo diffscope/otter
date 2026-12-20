@@ -43,7 +43,8 @@ namespace otter::Api::F0::L1 {
         /// Time between adjacent output frames in seconds.
         double interval = 0;
 
-        /// Longest span this analyzer accepts in one execution, in seconds. 0 indicates no limit.
+        /// Longest span this analyzer accepts in one execution, in seconds. The declaration states
+        /// no limit by omitting the field, which leaves this member at 0. Explicit 0 is rejected.
         double maxSegmentDuration = 0;
 
         /// Threshold above which a frame is judged voiced.

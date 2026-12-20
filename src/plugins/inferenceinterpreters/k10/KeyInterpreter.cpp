@@ -46,6 +46,12 @@ namespace otter::k10 {
         // because the graph does not report it.
         constexpr int MINIMUM_FRAMES = 8;
 
+        // The largest absolute sample of a span that counts as digital silence. The model has no
+        // class for silence, so its logits over a silent window carry no key and the best class
+        // would be arbitrary. The threshold is far below any recorded signal, so a quiet span still
+        // reports the model's best candidate and only a digitally silent span reports none.
+        constexpr double SILENCE_THRESHOLD = 1e-6;
+
         // The part of the transform that the exported graph reads: eight octaves of twenty-four
         // bins, starting after the four-semitone pad that the export keeps below its lowest
         // octave. The default layout of the transform has 208 bins, so the slice is the rows
@@ -167,18 +173,28 @@ namespace otter::k10 {
                     return stopped.takeError();
                 }
 
-                otter::onnx::Tensors inputs;
-                {
+                const auto frames = otter::cqt::frameCount(samples.size(), m_layout);
+                if (frames < static_cast<std::size_t>(MINIMUM_FRAMES)) {
+                    return srt::Error(
+                        srt::Error::InvalidArgument,
+                        "a key analysis needs at least " + std::to_string(MINIMUM_FRAMES) +
+                            " transform frames; the span yields " + std::to_string(frames));
+                }
+
+                bool silent = true;
+                for (const auto sample : samples) {
+                    if (!(std::abs(static_cast<double>(sample)) < SILENCE_THRESHOLD)) {
+                        silent = false;
+                        break;
+                    }
+                }
+
+                auto result = std::make_unique<KeyApi::Result>();
+                if (!silent) {
+                    otter::onnx::Tensors inputs;
                     // The graph takes the log-CQT features of the span rather than the samples: it
                     // was exported after the transform, with that transform's default parameters
                     // and the hop of the declaration.
-                    const auto frames = otter::cqt::frameCount(samples.size(), m_layout);
-                    if (frames < static_cast<std::size_t>(MINIMUM_FRAMES)) {
-                        return srt::Error(
-                            srt::Error::InvalidArgument,
-                            "a key analysis needs at least " + std::to_string(MINIMUM_FRAMES) +
-                                " transform frames; the span yields " + std::to_string(frames));
-                    }
                     const auto magnitude =
                         otter::cqt::magnitude(samples.data(), samples.size(), m_layout);
                     if (magnitude.size() != static_cast<std::size_t>(m_layout.bins) * frames) {
@@ -207,61 +223,62 @@ namespace otter::k10 {
                         return tensor.takeError();
                     }
                     inputs[tensors::FEATURES] = tensor.take();
-                }
-                auto ran =
-                    runModel(*m_session, std::move(inputs), {tensors::LOGITS}, "k10 model");
-                if (!ran) {
-                    return ran.takeError();
-                }
-                const auto outputs = ran.take();
-                auto logits = otter::onnx::readFloats(outputs.at(tensors::LOGITS), tensors::LOGITS);
-                if (!logits) {
-                    return logits.takeError();
-                }
-                const auto values = logits.take();
-
-                if (values.size() != m_labels.size()) {
-                    return srt::Error(AnalysisError::ModelMismatch,
-                                      "the k10 model reports " + std::to_string(values.size()) +
-                                          " classes, and its declaration labels " +
-                                          std::to_string(m_labels.size()));
-                }
-                // A model that divides by a silent window can report a value that is not a finite
-                // number. It is refused instead of being sorted, because a NaN compares neither
-                // greater nor smaller and would make the order arbitrary.
-                for (const auto value : values) {
-                    if (!std::isfinite(value)) {
-                        return srt::Error(AnalysisError::ModelMismatch,
-                                          "the k10 model reported a value that is not finite");
+                    auto ran =
+                        runModel(*m_session, std::move(inputs), {tensors::LOGITS}, "k10 model");
+                    if (!ran) {
+                        return ran.takeError();
                     }
-                }
+                    const auto outputs = ran.take();
+                    auto logits =
+                        otter::onnx::readFloats(outputs.at(tensors::LOGITS), tensors::LOGITS);
+                    if (!logits) {
+                        return logits.takeError();
+                    }
+                    const auto values = logits.take();
 
-                const auto best = *std::max_element(values.begin(), values.end());
-                double total = 0;
-                std::vector<double> weights(values.size(), 0.0);
-                for (std::size_t i = 0; i < values.size(); ++i) {
-                    weights[i] = std::exp(static_cast<double>(values[i]) - best);
-                    total += weights[i];
-                }
+                    if (values.size() != m_labels.size()) {
+                        return srt::Error(AnalysisError::ModelMismatch,
+                                          "the k10 model reports " + std::to_string(values.size()) +
+                                              " classes, and its declaration labels " +
+                                              std::to_string(m_labels.size()));
+                    }
+                    // A model that divides by a silent window can report a value that is not a
+                    // finite number. It is refused instead of being sorted, because a NaN compares
+                    // neither greater nor smaller and would make the order arbitrary.
+                    for (const auto value : values) {
+                        if (!std::isfinite(value)) {
+                            return srt::Error(AnalysisError::ModelMismatch,
+                                              "the k10 model reported a value that is not finite");
+                        }
+                    }
 
-                std::vector<std::size_t> order(values.size());
-                for (std::size_t i = 0; i < order.size(); ++i) {
-                    order[i] = i;
-                }
-                std::stable_sort(order.begin(), order.end(),
-                                 [&values](std::size_t left, std::size_t right) {
-                                     return values[left] > values[right];
-                                 });
+                    const auto best = *std::max_element(values.begin(), values.end());
+                    double total = 0;
+                    std::vector<double> weights(values.size(), 0.0);
+                    for (std::size_t i = 0; i < values.size(); ++i) {
+                        weights[i] = std::exp(static_cast<double>(values[i]) - best);
+                        total += weights[i];
+                    }
 
-                auto result = std::make_unique<KeyApi::Result>();
-                result->key = m_labels[order.front()];
-                result->key.confidence = weights[order.front()] / total;
-                const auto wanted = static_cast<std::size_t>(std::max(m_schema.alternatives, 0));
-                for (std::size_t i = 1; i < order.size() && result->alternatives.size() < wanted;
-                     ++i) {
-                    auto candidate = m_labels[order[i]];
-                    candidate.confidence = weights[order[i]] / total;
-                    result->alternatives.push_back(std::move(candidate));
+                    std::vector<std::size_t> order(values.size());
+                    for (std::size_t i = 0; i < order.size(); ++i) {
+                        order[i] = i;
+                    }
+                    std::stable_sort(order.begin(), order.end(),
+                                     [&values](std::size_t left, std::size_t right) {
+                                         return values[left] > values[right];
+                                     });
+
+                    result->key = m_labels[order.front()];
+                    result->key.confidence = weights[order.front()] / total;
+                    const auto wanted =
+                        static_cast<std::size_t>(std::max(m_schema.alternatives, 0));
+                    for (std::size_t i = 1;
+                         i < order.size() && result->alternatives.size() < wanted; ++i) {
+                        auto candidate = m_labels[order[i]];
+                        candidate.confidence = weights[order[i]] / total;
+                        result->alternatives.push_back(std::move(candidate));
+                    }
                 }
 
                 if (input.progress && !input.progress(1)) {
@@ -362,7 +379,14 @@ namespace otter::k10 {
             if (!parsed) {
                 return parsed.takeError();
             }
-            result->labels.push_back(parsed.take());
+            auto candidate = parsed.take();
+            for (const auto &existing : result->labels) {
+                if (existing.tonic == candidate.tonic && existing.mode == candidate.mode) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the k10 configuration repeats the label \"" + name + "\"");
+                }
+            }
+            result->labels.push_back(std::move(candidate));
         }
         if (result->labels.empty()) {
             return srt::Error(srt::Error::InvalidFormat,
