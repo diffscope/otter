@@ -95,6 +95,13 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RefusesTheDeclarationsItCannotHono
         host.writeWiring(R"({"cli": "x", "model": "y", "languages": {"yue": 1}})");
         BOOST_CHECK(host.refusal().find("no numbering") != std::string::npos);
     }
+    // A number above INT_MAX cannot be narrowed to the identifier the model receives without
+    // wrapping into another language's slot.
+    {
+        Host host;
+        host.writeWiring(R"({"cli": "x", "model": "y", "languages": {"cmn": 2147483648}})");
+        BOOST_CHECK(host.refusal().find("32-bit integer") != std::string::npos);
+    }
     // A configuration key outside the variant's own vocabulary is a misspelling, and an accepted
     // misspelling would leave the intended value silently absent.
     {

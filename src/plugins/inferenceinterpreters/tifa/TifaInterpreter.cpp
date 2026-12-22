@@ -67,7 +67,12 @@ namespace otter::tifa {
         // written two ways and the phonemes of one notation are not the phonemes of another. These
         // four are also what the writing systems of the singer side are named, which is what lets
         // a host pair this aligner with a singer of the same language.
-        constexpr char SCHEMES[][9] = {"pinyin", "jyutping", "romaji", "arpabet"};
+        constexpr std::pair<const char *, const char *> LANGUAGE_SCHEMES[] = {
+            {"cmn", "pinyin"},
+            {"yue", "jyutping"},
+            {"jpn", "romaji"},
+            {"eng", "arpabet"},
+        };
 
         // The languages a configuration can carry a dictionary for, and the key it carries it
         // under.
@@ -154,12 +159,24 @@ namespace otter::tifa {
 
         // Whether \a scheme is one of the writing systems this variant reads.
         bool isKnownScheme(const std::string &scheme) {
-            for (const auto &known : SCHEMES) {
+            for (const auto &[language, known] : LANGUAGE_SCHEMES) {
+                (void) language;
                 if (scheme == known) {
                     return true;
                 }
             }
             return false;
+        }
+
+        // The scheme the exporter's dictionary reads for \a language, or null outside the four
+        // covered languages. A known scheme on the wrong language is still a mismatch.
+        const char *schemeForLanguage(const std::string &language) {
+            for (const auto &[covered, scheme] : LANGUAGE_SCHEMES) {
+                if (language == covered) {
+                    return scheme;
+                }
+            }
+            return nullptr;
         }
 
         // The dictionary key of \a language, or null when this variant covers no such language.
@@ -1562,6 +1579,14 @@ namespace otter::tifa {
                                       "the tifa variant reads the schemes pinyin, jyutping, romaji "
                                       "and arpabet, and the exports declare " +
                                           entry.scheme + " for " + language);
+                }
+                if (const auto *expectedScheme = schemeForLanguage(language);
+                    expectedScheme != nullptr && entry.scheme != expectedScheme) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the tifa variant reads " + language +
+                                          " in the scheme " + expectedScheme +
+                                          ", and the exports declare " + entry.scheme + " for " +
+                                          language);
                 }
                 if (!seen.insert(language + LANGUAGE_SEPARATOR + entry.scheme).second) {
                     return srt::Error(srt::Error::InvalidFormat,

@@ -372,6 +372,9 @@ BOOST_AUTO_TEST_CASE(test_GameInterpreter_RefusesKnownNotesItDidNotPromise) {
 BOOST_AUTO_TEST_CASE(test_GameInterpreter_RefusesALanguageTheModelCannotNumber) {
     Host host;
     BOOST_CHECK(host.refusal("fixture-note-unnumbered").find("numbering") != std::string::npos);
+    const auto oversized = host.refusalError("fixture-note-language-code-overflow");
+    BOOST_CHECK(oversized.code() == srt::Error::InvalidFormat);
+    BOOST_CHECK(oversized.message().find("32-bit integer") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(test_GameInterpreter_RefusesAnAlignmentPromiseWithoutTheModel) {

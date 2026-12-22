@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -782,10 +783,11 @@ namespace otter::game {
                         return srt::Error(srt::Error::InvalidFormat,
                                           "a language identifier must not be empty");
                     }
-                    if (!id.isInt() || id.toInt() < 0) {
+                    if (!id.isInt() || id.toInt() < 0 ||
+                        id.toInt() > std::numeric_limits<int>::max()) {
                         return srt::Error(srt::Error::InvalidFormat,
                                           "the numbering of " + name +
-                                              " must be a non-negative integer");
+                                              " must be a non-negative 32-bit integer");
                     }
                     result->languages.emplace(name, static_cast<int>(id.toInt()));
                 }

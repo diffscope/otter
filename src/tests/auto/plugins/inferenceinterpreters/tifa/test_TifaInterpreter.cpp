@@ -102,6 +102,7 @@ namespace {
     // above, no file of the model's own contradicts them.
     constexpr char TWO_CHANNELS[] = "fixture-align-tifa-two-channels";
     constexpr char UNKNOWN_SCHEME[] = "fixture-align-tifa-unknown-scheme";
+    constexpr char WRONG_SCHEME_PAIR[] = "fixture-align-tifa-wrong-scheme-pair";
     constexpr char PROMISED_NON_SPEECH[] = "fixture-align-tifa-promised-non-speech";
 
     struct DataOrSkip {
@@ -706,6 +707,12 @@ BOOST_AUTO_TEST_CASE(test_TifaInterpreter_RefusesPromisesItsModelCannotKeep) {
     BOOST_CHECK(unknownScheme.message().find("reads the schemes pinyin, jyutping, romaji and "
                                              "arpabet") != std::string::npos);
     BOOST_CHECK(unknownScheme.message().find("the exports declare x-sampa for cmn") !=
+                std::string::npos);
+    const auto wrongSchemePair = loadRefusal(host, WRONG_SCHEME_PAIR);
+    BOOST_CHECK(wrongSchemePair.code() == srt::Error::InvalidFormat);
+    BOOST_CHECK(wrongSchemePair.message().find("reads cmn in the scheme pinyin") !=
+                std::string::npos);
+    BOOST_CHECK(wrongSchemePair.message().find("the exports declare arpabet for cmn") !=
                 std::string::npos);
 
     // The model has no non-speech head: it can report neither a breath nor a cough, so promising

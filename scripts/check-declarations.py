@@ -236,8 +236,9 @@ BEATTHIS_DEFAULTS = {
     "dedupWidth": 1,
 }
 
-# The schemes the tifa variant reads.
-TIFA_SCHEMES = {"pinyin", "jyutping", "romaji", "arpabet"}
+# The schemes the tifa variant reads for each dictionary language.
+TIFA_SCHEMES_BY_LANGUAGE = {"cmn": "pinyin", "yue": "jyutping", "jpn": "romaji", "eng": "arpabet"}
+TIFA_SCHEMES = set(TIFA_SCHEMES_BY_LANGUAGE.values())
 
 # The keys of an Align languages entry, mirroring docs/schemas/align-1-exports.schema.json.
 ALIGN_LANGUAGE_KEYS = {"language", "scheme", "lyrics", "phonemes"}
@@ -554,6 +555,9 @@ def check_exports(where: str, interface: str, exports, report: Report) -> dict:
     if default_non_speech is not None:
         if not isinstance(default_non_speech, list):
             report.error(where, "defaultNonSpeechPhonemes must be a list")
+        elif all(isinstance(label, str) for label in default_non_speech) \
+                and len(set(default_non_speech)) != len(default_non_speech):
+            report.error(where, "defaultNonSpeechPhonemes must not repeat")
         else:
             for label in default_non_speech:
                 if label not in (non_speech or []):
@@ -791,8 +795,9 @@ def check_declaration(path: Path, report: Report, declarations_only: bool = Fals
         elif isinstance(numbering, dict):
             for name, value in numbering.items():
                 if kind == "int" and (isinstance(value, bool) or not isinstance(value, int)
-                                      or value < 0):
-                    report.error(where, f"the model code of {name} must be a non-negative integer")
+                                      or value < 0 or value > INT_MAX):
+                    report.error(where, f"the model code of {name} must be a non-negative 32-bit "
+                                        "integer")
                 if kind == "string" and not (isinstance(value, str) and value):
                     report.error(where, f"the model code of {name} must be a non-empty string")
         # The two blocks must agree: every language listed in the exports requires a model code.
@@ -1056,6 +1061,11 @@ def check_tifa_align_declaration(where: str, path: Path, exports: dict, configur
         if isinstance(scheme, str) and scheme not in TIFA_SCHEMES:
             report.error(where, f"the tifa variant reads the schemes pinyin, jyutping, romaji "
                                 f"and arpabet, and the exports declare {scheme} for {language}")
+        expected_scheme = TIFA_SCHEMES_BY_LANGUAGE.get(language)
+        if isinstance(scheme, str) and scheme in TIFA_SCHEMES and expected_scheme is not None \
+                and scheme != expected_scheme:
+            report.error(where, f"the tifa variant reads {language} with the scheme "
+                                f"{expected_scheme}, and the exports declare {scheme} for {language}")
         if language in languages_seen:
             report.error(where, f"the exports list {language} more than once")
         languages_seen.add(language)

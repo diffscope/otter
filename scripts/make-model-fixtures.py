@@ -2022,6 +2022,11 @@ def main() -> int:
         ("unknown-scheme",
          {"languages": [dict(tifa_language("cmn"), scheme="x-sampa"), tifa_language("eng")]},
          {}),
+        # A known scheme attached to the wrong language is still a different phoneme set from
+        # the one the cmn dictionary produces.
+        ("wrong-scheme-pair",
+         {"languages": [dict(tifa_language("cmn"), scheme="arpabet"), tifa_language("eng")]},
+         {}),
         # The model has no non-speech head, so it can report neither a breath nor a cough:
         # promising one would make "none found" and "nothing was looked for" the same answer.
         ("promised-non-speech", {"nonSpeechPhonemes": ["AP"]}, {}),
@@ -2102,6 +2107,25 @@ def main() -> int:
                 "exports": {"sampleRate": NOTE_RATE, "languages": ["zxx", "eng"],
                             "defaultLanguage": "zxx"},
                 "configuration": note_models(unnumbered / "inferences" / "note"),
+            }
+        },
+    )
+
+    oversized_code = output / "fixture-note-language-code-overflow"
+    oversized_configuration = note_models(oversized_code / "inferences" / "note")
+    oversized_configuration["languages"] = {"zxx": 2147483648}
+    write_package(
+        oversized_code,
+        "otter/fixture-note-language-code-overflow",
+        {
+            "note": {
+                "interface": "org.openvpi.otter.inference.Note",
+                "level": 1,
+                "variant": "game",
+                "name": "Fixture Note numbering a language beyond a 32-bit identifier",
+                "exports": {"sampleRate": NOTE_RATE, "languages": ["zxx"],
+                            "defaultLanguage": "zxx"},
+                "configuration": oversized_configuration,
             }
         },
     )

@@ -270,6 +270,12 @@ class Packages(unittest.TestCase):
         report = self.check(self.write_align("undefault", exports=exports))
         self.assertGreater(report.errors, 0)
 
+    def test_align_default_non_speech_must_not_repeat(self):
+        exports = dict(ALIGN_EXPORTS)
+        exports["defaultNonSpeechPhonemes"] = ["AP", "AP"]
+        report = self.check(self.write_align("repeateddefault", exports=exports))
+        self.assertGreater(report.errors, 0)
+
     def test_align_phonemes_must_be_the_vocabulary(self):
         # The hfa interpreter compares the declared phonemes with the vocabulary in both directions.
         for phonemes in (["a", "b"], ["b"]):
@@ -289,6 +295,24 @@ class Packages(unittest.TestCase):
         exports["languages"].append(dict(exports["languages"][0]))
         report = self.check(self.write_align("twice", exports=exports))
         self.assertGreater(report.errors, 0)
+
+    def test_tifa_language_and_scheme_must_be_a_supported_pair(self):
+        exports = json.loads(json.dumps(TIFA_EXPORTS))
+        exports["languages"][0]["scheme"] = "arpabet"
+        report = self.check(self.write_tifa("wrongscheme", exports=exports))
+        self.assertGreater(report.errors, 0)
+
+    def test_game_model_code_is_a_non_negative_32_bit_integer(self):
+        configuration = json.loads(json.dumps(NOTE_CONFIGURATION))
+        configuration["languages"]["zxx"] = lint.INT_MAX + 1
+        report = self.check(self.write("toolarge", lint.NOTE, "game", NOTE_EXPORTS,
+                                      configuration, "note"))
+        self.assertGreater(report.errors, 0)
+
+        configuration["languages"]["zxx"] = lint.INT_MAX
+        report = self.check(self.write("maxcode", lint.NOTE, "game", NOTE_EXPORTS,
+                                      configuration, "note"))
+        self.assertEqual(report.errors, 0)
 
     def test_good_packages_pass_clean(self):
         rmvpe = self.write("rmvpe", lint.F0, "rmvpe", F0_EXPORTS, {"model": "./rmvpe.onnx"})
