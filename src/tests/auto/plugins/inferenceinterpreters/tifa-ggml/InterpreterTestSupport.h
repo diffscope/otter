@@ -86,7 +86,8 @@ namespace {
         "channelCount": 1,
         "maxSegmentDuration": 300,
         "languages": [
-            {"language": "cmn", "scheme": "pinyin", "lyrics": "scheme", "phonemes": ["a", "b"]}
+            {"language": "cmn", "scheme": "pinyin", "lyrics": "scheme",
+             "phonemes": ["a", "b", "n", "i", "x", "ao"]}
         ],
         "defaultLanguage": "cmn",
         "silenceLabel": "SP"
@@ -101,9 +102,11 @@ namespace {
         "languages": {"cmn": "zh"}
     })";
 
-    /// The vocabulary the stand-in model carries: two zh phonemes and one shared symbol.
+    /// The vocabulary the stand-in model carries: the zh phonemes the fake CLI emits and one
+    /// shared symbol. The a and b labels let the rejection cases add one missing or unknown label.
     constexpr char VOCABULARY[] =
-        R"({"symbols": {"zh/a": 0, "zh/b": 1, "SP": 2}, "stop_symbols": ["SP"]})";
+        R"({"symbols": {"zh/a": 0, "zh/b": 1, "zh/n": 2, "zh/i": 3, "zh/x": 4, "zh/ao": 5,
+                         "SP": 6}, "stop_symbols": ["SP"]})";
 
     template <class Expected>
     std::string why(const Expected &expected) {

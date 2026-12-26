@@ -162,7 +162,18 @@ namespace otter::rmvpe {
                 // carry one.
                 result->voiced.resize(uvRaw.size());
                 for (std::size_t i = 0; i < uvRaw.size(); ++i) {
-                    result->voiced[i] = uvRaw[i] == std::byte{0} ? 1 : 0;
+                    const bool isVoiced = uvRaw[i] == std::byte{0};
+                    if (isVoiced && result->f0[i] <= 0.0f) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "the rmvpe model marked a frame voiced without a "
+                                          "positive frequency");
+                    }
+                    result->voiced[i] = isVoiced ? 1 : 0;
+                    if (!isVoiced) {
+                        // A raw unvoiced frequency is not a measurement. Normalize it before the
+                        // optional interpolation so no sentinel can survive into the result.
+                        result->f0[i] = 0;
+                    }
                 }
 
                 // The model's own interpolation interprets the mask with the opposite polarity to

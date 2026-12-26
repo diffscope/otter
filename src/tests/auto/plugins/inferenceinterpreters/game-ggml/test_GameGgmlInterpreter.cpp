@@ -3,9 +3,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #define BOOST_TEST_MAIN
 #define BOOST_TEST_NO_MAIN
@@ -14,6 +16,35 @@
 namespace {
 
     std::string g_testExecutable;
+
+    struct ScopedEnvironment {
+        std::string name;
+        std::optional<std::string> previous;
+
+        ScopedEnvironment(std::string variable, const std::string &value)
+            : name(std::move(variable)) {
+            if (const char *old = std::getenv(name.c_str()); old != nullptr) {
+                previous = old;
+            }
+#ifdef _WIN32
+            (void) _putenv_s(name.c_str(), value.c_str());
+#else
+            (void) setenv(name.c_str(), value.c_str(), 1);
+#endif
+        }
+
+        ~ScopedEnvironment() {
+#ifdef _WIN32
+            (void) _putenv_s(name.c_str(), previous ? previous->c_str() : "");
+#else
+            if (previous) {
+                (void) setenv(name.c_str(), previous->c_str(), 1);
+            } else {
+                (void) unsetenv(name.c_str());
+            }
+#endif
+        }
+    };
 
     // The test executable itself stands in for an engine that stalls before announcing readiness,
     // under the marker variable that HangingEngine sets.
@@ -210,6 +241,16 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RejectsModelsThatContradictTheDecl
         host.writeModel(model);
         expectAnalyzerRefused(host, "game.inference.lang_map");
     }
+    // Metadata that numbers languages cannot be paired with a declaration that omits the mapping:
+    // the engine would otherwise receive the neutral number zero for a numbered model.
+    {
+        Host host;
+        host.write(OTTER_TEST_FAKE_CLI, "models/game.gguf",
+                   R"({"cli": "cli/game_ggml_cli.exe", "model": "models/game.gguf",
+                       "timestep": 0.01})",
+                   R"({"sampleRate": 44100, "channelCount": 1, "maxSegmentDuration": 30})");
+        expectAnalyzerRefused(host, "declares no language mapping");
+    }
     // The config.json of the engine release is checked as well where it exists beside the engine.
     {
         Host host;
@@ -270,6 +311,73 @@ BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_TranscribesAgainstTheFakeCli) {
     auto second = analyzer->start(again);
     BOOST_REQUIRE_MESSAGE(static_cast<bool>(second), why(second));
     BOOST_REQUIRE_EQUAL(second.take()->notes.size(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RejectsMalformedEngineAnswersAndRecovers) {
+    struct Case {
+        const char *response;
+        otter::AnalysisError code;
+        const char *message;
+    };
+    const Case cases[] = {
+        {R"({"type":"ready"})",                                                                         otter::AnalysisError::ModelFailed, "without notes"         },
+        {R"({"type":"notes","notes":[{"o":0.8,"d":0.2,"p":60,"v":1},{"o":0.2,"d":0.2,"p":62,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "out of order"          },
+        {R"({"type":"notes","notes":[{"o":-0.1,"d":0.2,"p":60,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "outside the audio span"},
+        {R"({"type":"notes","notes":[{"o":0.0,"d":0.0,"p":60,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "positive duration"     },
+        {R"({"type":"notes","notes":[{"o":0.0,"d":2.0,"p":60,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "outside the audio span"},
+        {R"({"type":"notes","notes":[{"o":0.0,"d":0.6,"p":60,"v":1},{"o":0.5,"d":0.2,"p":62,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "out of order"          },
+        {R"({"type":"notes","notes":[{"o":0.0,"d":0.2,"p":128,"v":1}]})",
+         otter::AnalysisError::ModelMismatch,                                                                                              "MIDI range"            },
+    };
+    for (const auto &entry : cases) {
+        Host host;
+        host.write();
+        auto analyzer = host.open();
+        {
+            const ScopedEnvironment scripted("OTTER_FAKE_GAME_ONCE", entry.response);
+            NoteApi::StartInput input;
+            input.audio = tone(1.0);
+            auto produced = analyzer->start(input);
+            BOOST_REQUIRE_MESSAGE(!produced, entry.response << " should be refused");
+            BOOST_CHECK_MESSAGE(produced.error().code() == entry.code,
+                                entry.response << ": " << produced.error().toString());
+            BOOST_CHECK_MESSAGE(produced.error().toString().find(entry.message) !=
+                                    std::string::npos,
+                                entry.response << ": " << produced.error().toString());
+        }
+        NoteApi::StartInput retry;
+        retry.audio = tone(1.0);
+        auto second = analyzer->start(retry);
+        BOOST_REQUIRE_MESSAGE(static_cast<bool>(second), why(second));
+        BOOST_CHECK_EQUAL(second.take()->notes.size(), 1u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RejectsUnrepresentableKnobValues) {
+    const std::pair<const char *, const char *> cases[] = {
+        {"boundaryThreshold", "boundaryThreshold"},
+        {"boundaryRadius",    "boundaryRadius"   },
+    };
+    for (const auto &[field, message] : cases) {
+        Host host;
+        const std::string exports =
+            R"({"sampleRate":44100,"channelCount":1,"maxSegmentDuration":30,
+                "languages":["cmn"],"defaultLanguage":"cmn","knobs":{")" +
+            std::string(field) + R"(":{"minimum":0.0,"maximum":1e300,"default":1e300}}})";
+        host.write(OTTER_TEST_FAKE_CLI, "models/game.gguf", CONFIGURATION, exports);
+        auto analyzer = host.open();
+        NoteApi::StartInput input;
+        input.audio = tone(1.0);
+        auto produced = analyzer->start(input);
+        BOOST_REQUIRE(!produced);
+        BOOST_CHECK(produced.error().code() == srt::Error::InvalidArgument);
+        BOOST_CHECK(produced.error().toString().find(message) != std::string::npos);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_GameGgmlInterpreter_RefusesKnownNotes) {

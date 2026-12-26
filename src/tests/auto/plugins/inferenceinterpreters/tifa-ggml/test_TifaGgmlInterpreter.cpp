@@ -343,6 +343,21 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsModelsThatContradictTheDecl
         host.writeModel(model);
         expectAnalyzerRefused(host, "tifa.vocab.json");
     }
+    // Symbol numbers are part of the model metadata. Text, negative numbers and fractions do not
+    // describe token indices and are refused before an alignment can trust the vocabulary.
+    const char *badVocabulary[] = {
+        R"({"symbols":{"zh/a":"bad","zh/b":1,"SP":2}})",
+        R"({"symbols":{"zh/a":-1,"zh/b":1,"SP":2}})",
+        R"({"symbols":{"zh/a":0.5,"zh/b":1,"SP":2}})",
+    };
+    for (const auto *vocabulary : badVocabulary) {
+        Host host;
+        host.write();
+        auto model = host.defaultModel();
+        model.setString("tifa.vocab.json", vocabulary);
+        host.writeModel(model);
+        expectAnalyzerRefused(host, "non-negative integer");
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_AlignsAgainstTheFakeCli) {
@@ -492,5 +507,11 @@ BOOST_AUTO_TEST_CASE(test_TifaGgmlInterpreter_RejectsMalformedTextGrids) {
         const auto at = unquoted.find("text = \"ni\"");
         unquoted.replace(at, std::strlen("text = \"ni\""), "text = ni");
         expectTextGridRefused(unquoted, "unquoted text", "is malformed");
+    }
+    {
+        std::string undeclared = textGrid("0", "1", "0", "1");
+        const auto at = undeclared.find("text = \"n\"");
+        undeclared.replace(at, std::strlen("text = \"n\""), "text = \"q\"");
+        expectTextGridRefused(undeclared, "undeclared phone", "undeclared phoneme q");
     }
 }

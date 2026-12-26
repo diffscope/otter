@@ -15,8 +15,8 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <io.h>
-#include <fcntl.h>
+#  include <io.h>
+#  include <fcntl.h>
 #endif
 
 namespace {
@@ -45,6 +45,7 @@ namespace {
 #endif
         std::printf("{\"type\":\"ready\"}\n");
         std::fflush(stdout);
+        bool firstRequest = true;
         while (true) {
             char header[36];
             if (std::fread(header, 1, sizeof(header), stdin) != sizeof(header)) {
@@ -67,6 +68,15 @@ namespace {
                 left -= static_cast<std::uint32_t>(chunk);
             }
             hangIfAsked();
+            if (firstRequest) {
+                firstRequest = false;
+                if (const char *scripted = std::getenv("OTTER_FAKE_GAME_ONCE");
+                    scripted != nullptr && *scripted != '\0') {
+                    std::printf("%s\n", scripted);
+                    std::fflush(stdout);
+                    continue;
+                }
+            }
             std::printf("{\"type\":\"notes\",\"count\":2,\"notes\":["
                         "{\"o\":0.000000,\"d\":0.500000,\"p\":60.250000,\"v\":1},"
                         "{\"o\":0.500000,\"d\":1.500000,\"p\":0.300000,\"v\":0}]}\n");
@@ -85,8 +95,7 @@ namespace {
             const std::string argument = argv[2];
             const auto slash = argument.find_last_of("/\\");
             const auto dot = argument.rfind('.');
-            std::string file =
-                slash == std::string::npos ? argument : argument.substr(slash + 1);
+            std::string file = slash == std::string::npos ? argument : argument.substr(slash + 1);
             // A bare file name has no separator at all, and its dot still ends the stem: the
             // comparison against the separator only applies where there is one.
             if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {

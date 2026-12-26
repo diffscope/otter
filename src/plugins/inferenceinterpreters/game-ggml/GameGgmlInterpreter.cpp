@@ -164,12 +164,25 @@ namespace otter::gameGgml {
                 return steps.takeError();
             }
             settings.steps = steps.take();
+            if (std::abs(boundaryThreshold) > std::numeric_limits<float>::max()) {
+                return srt::Error(srt::Error::InvalidArgument,
+                                  "boundaryThreshold cannot be represented by the game engine");
+            }
+            if (std::abs(noteThreshold) > std::numeric_limits<float>::max()) {
+                return srt::Error(srt::Error::InvalidArgument,
+                                  "noteThreshold cannot be represented by the game engine");
+            }
             settings.boundaryThreshold = static_cast<float>(boundaryThreshold);
             settings.noteThreshold = static_cast<float>(noteThreshold);
             // The engine counts the radius in its own frames. The contract states it in seconds so
             // that its meaning to a host is independent of the model's frame rate.
-            settings.radius = std::max<int>(
-                1, static_cast<int>(std::llround(radiusSeconds / configuration.timestep)));
+            const double radiusFrames = radiusSeconds / configuration.timestep;
+            if (!std::isfinite(radiusFrames) ||
+                radiusFrames > static_cast<double>(std::numeric_limits<int>::max())) {
+                return srt::Error(srt::Error::InvalidArgument,
+                                  "boundaryRadius is too large for the game engine frame rate");
+            }
+            settings.radius = std::max(1, static_cast<int>(std::llround(radiusFrames)));
             return settings;
         }
 
@@ -231,8 +244,8 @@ namespace otter::gameGgml {
 
         // One line of the engine's output, as the protocol's JSON envelope.
         struct ServeResponse {
-            bool ready = false;
-            bool error = false;
+            enum class Kind { Ready, Error, Notes };
+            Kind kind = Kind::Error;
             std::string message;
 
             // The notes of a transcription, as the envelope carries them: offset, duration, pitch
@@ -268,11 +281,11 @@ namespace otter::gameGgml {
             ServeResponse response;
             const auto typeName = type->second.toString();
             if (typeName == "ready") {
-                response.ready = true;
+                response.kind = ServeResponse::Kind::Ready;
                 return response;
             }
             if (typeName == "error") {
-                response.error = true;
+                response.kind = ServeResponse::Kind::Error;
                 if (const auto message = object.find("message");
                     message != object.end() && message->second.isString()) {
                     response.message = message->second.toString();
@@ -341,6 +354,7 @@ namespace otter::gameGgml {
                 }
                 response.notes.emplace_back(noteOffset, noteDuration, notePitch, noteVoiced);
             }
+            response.kind = ServeResponse::Kind::Notes;
             return response;
         }
 
@@ -424,7 +438,10 @@ namespace otter::gameGgml {
                     return stopped.takeError();
                 }
 
-                auto result = layOut(produced.take(), audio.startTime, settings.cutoff);
+                const double spanDuration =
+                    static_cast<double>(waveform.size()) / static_cast<double>(m_schema.sampleRate);
+                auto result =
+                    layOut(produced.take(), audio.startTime, spanDuration, settings.cutoff);
                 if (!result) {
                     return result.takeError();
                 }
@@ -494,7 +511,7 @@ namespace otter::gameGgml {
                 if (!response) {
                     return engineFailure(response.takeError());
                 }
-                if (!response->ready) {
+                if (response->kind != ServeResponse::Kind::Ready) {
                     return engineFailure(
                         srt::Error(otter::AnalysisError::ModelFailed,
                                    "the game CLI failed to load its model: " + response->message));
@@ -543,9 +560,14 @@ namespace otter::gameGgml {
                 if (!response) {
                     return response.takeError();
                 }
-                if (response->error) {
+                if (response->kind == ServeResponse::Kind::Error) {
                     return srt::Error(otter::AnalysisError::ModelFailed,
                                       "the game CLI refused the execution: " + response->message);
+                }
+                if (response->kind != ServeResponse::Kind::Notes) {
+                    return engineFailure(
+                        srt::Error(otter::AnalysisError::ModelFailed,
+                                   "the game CLI answered a transcription request without notes"));
                 }
                 return response->notes;
             }
@@ -574,8 +596,9 @@ namespace otter::gameGgml {
             // two values: one for a voiced note and zero for a rest, which the cutoff drops.
             static srt::Expected<std::unique_ptr<NoteApi::Result>>
                 layOut(const std::vector<std::tuple<double, double, double, bool>> &produced,
-                       double startTime, double cutoff) {
+                       double startTime, double spanDuration, double cutoff) {
                 auto result = std::make_unique<NoteApi::Result>();
+                std::optional<double> previousEnd;
                 for (const auto &[offset, duration, pitch, voiced] : produced) {
                     if (!std::isfinite(offset) || !std::isfinite(duration) ||
                         !std::isfinite(pitch) || !std::isfinite(startTime + offset)) {
@@ -583,17 +606,30 @@ namespace otter::gameGgml {
                                           "the game engine returned a note with a non-finite "
                                           "value");
                     }
-                    if (duration < 0) {
+                    if (duration <= 0) {
                         return srt::Error(otter::AnalysisError::ModelMismatch,
-                                          "the game engine returned a note with a negative "
+                                          "the game engine returned a note without positive "
                                           "duration");
                     }
-                    if (!pitchFitsInt(pitch)) {
+                    const double roundedPitch = std::round(pitch);
+                    if (!std::isfinite(roundedPitch) || roundedPitch < 0 || roundedPitch > 127) {
                         return srt::Error(otter::AnalysisError::ModelMismatch,
-                                          "the game engine returned a pitch outside the int range");
+                                          "the game engine returned a pitch outside the MIDI "
+                                          "range from 0 to 127");
                     }
                     const double confidence = voiced ? 1.0 : 0.0;
                     if (confidence >= cutoff) {
+                        if (offset < 0 || offset + duration > spanDuration + 1e-4) {
+                            return srt::Error(otter::AnalysisError::ModelMismatch,
+                                              "the game engine returned a note outside the audio "
+                                              "span");
+                        }
+                        if (previousEnd && startTime + offset < *previousEnd - 1e-4) {
+                            return srt::Error(otter::AnalysisError::ModelMismatch,
+                                              "the game engine returned notes out of order or "
+                                              "overlapping");
+                        }
+                        previousEnd = startTime + offset + duration;
                         result->notes.push_back({static_cast<int>(std::lround(pitch)),
                                                  startTime + offset, duration, confidence});
                     }
@@ -862,7 +898,7 @@ namespace otter::gameGgml {
                                       ", but the game model runs a frame every " +
                                       std::to_string(modelTimestep) + " seconds");
             }
-            if (!configuration.languages.empty()) {
+            if (!configuration.languages.empty() || metadata->contains("game.inference.lang_map")) {
                 auto mapText = metadata->string("game.inference.lang_map");
                 if (!mapText) {
                     return mapText.takeError();
@@ -877,6 +913,11 @@ namespace otter::gameGgml {
                     parseLanguageMap(*parsed, "the game model's game.inference.lang_map");
                 if (!modelLanguages) {
                     return modelLanguages.takeError();
+                }
+                if (!modelLanguages->empty() && configuration.languages.empty()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the game model numbers its languages, but the "
+                                      "game-ggml configuration declares no language mapping");
                 }
                 for (const auto &[identifier, number] : configuration.languages) {
                     const auto found = modelLanguageNumber(*modelLanguages, identifier);

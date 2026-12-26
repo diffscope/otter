@@ -163,10 +163,18 @@ namespace otter::tifaGgml {
                     return false;
                 }
                 GridInterval interval{*xmin, *xmax, text};
+                std::vector<GridInterval> *target = nullptr;
                 if (pendingTier == "texts") {
-                    tiers.texts.push_back(std::move(interval));
+                    target = &tiers.texts;
                 } else if (pendingTier == "phones") {
-                    tiers.phones.push_back(std::move(interval));
+                    target = &tiers.phones;
+                }
+                if (target != nullptr) {
+                    if (!target->empty() && *xmin < target->back().end) {
+                        failure = "intervals overlap or are out of order within a tier";
+                        return false;
+                    }
+                    target->push_back(std::move(interval));
                 }
                 xmin.reset();
                 xmax.reset();
@@ -425,7 +433,7 @@ namespace otter::tifaGgml {
 
                 // Onto the words the caller wrote, and onto the host's timeline.
                 const double length = audio.duration();
-                auto words = place(produced.take(), length, audio.startTime);
+                auto words = place(produced.take(), entry->phonemes, length, audio.startTime);
                 if (!words) {
                     return words.takeError();
                 }
@@ -540,7 +548,8 @@ namespace otter::tifaGgml {
             // the span: a host that wants only what was sung filters on that label rather than
             // reconstructing the gaps.
             srt::Expected<std::vector<AlignApi::WordInfo>>
-                place(const GridTiers &tiers, double length, double anchor) const {
+                place(const GridTiers &tiers, const std::vector<std::string> &declaredPhonemes,
+                      double length, double anchor) const {
                 // The words of the result, in the order the texts tier wrote them. An interval the
                 // tool left empty is a stretch of no word, which the silence below fills. An
                 // interval its phones did not reach is a word of no audio, which is dropped,
@@ -561,6 +570,19 @@ namespace otter::tifaGgml {
                         // them.
                         const double middle = (phone.start + phone.end) / 2;
                         if (interval.start <= middle && middle <= interval.end) {
+                            if (phone.start < interval.start || phone.end > interval.end) {
+                                return srt::Error(
+                                    otter::AnalysisError::ModelFailed,
+                                    "the alignment the tifa CLI wrote has a phone outside its "
+                                    "word");
+                            }
+                            if (std::find(declaredPhonemes.begin(), declaredPhonemes.end(),
+                                          phone.text) == declaredPhonemes.end()) {
+                                return srt::Error(otter::AnalysisError::ModelFailed,
+                                                  "the alignment the tifa CLI wrote uses the "
+                                                  "undeclared phoneme " +
+                                                      phone.text);
+                            }
                             word.phones.push_back(&phone);
                         }
                     }
@@ -805,7 +827,12 @@ namespace otter::tifaGgml {
             };
             if (symbols->second.isObject()) {
                 for (const auto &[symbol, number] : symbols->second.toObject()) {
-                    (void) number;
+                    if (!number.isInt() || number.toInt() < 0 ||
+                        number.toInt() > std::numeric_limits<int>::max()) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          "the tifa model's vocabulary gives " + symbol +
+                                              " a number that is not a non-negative integer");
+                    }
                     collect(symbol);
                 }
             } else if (symbols->second.isArray()) {

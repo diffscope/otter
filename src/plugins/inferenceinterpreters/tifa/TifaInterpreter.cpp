@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -68,10 +69,10 @@ namespace otter::tifa {
         // four are also what the writing systems of the singer side are named, which is what lets
         // a host pair this aligner with a singer of the same language.
         constexpr std::pair<const char *, const char *> LANGUAGE_SCHEMES[] = {
-            {"cmn", "pinyin"},
+            {"cmn", "pinyin"  },
             {"yue", "jyutping"},
-            {"jpn", "romaji"},
-            {"eng", "arpabet"},
+            {"jpn", "romaji"  },
+            {"eng", "arpabet" },
         };
 
         // The languages a configuration can carry a dictionary for, and the key it carries it
@@ -718,6 +719,16 @@ namespace otter::tifa {
                                           " mel bins, and the model's config.json states " +
                                           std::to_string(*m_files.facts.melBins));
                 }
+                if (features.spectrogram->dataType() != ds::ITensor::Float) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the spectrogram graph returned a tensor that is not float");
+                }
+                const auto spectrogramValues = features.spectrogram->view<float>();
+                if (spectrogramValues.size() !=
+                    static_cast<std::size_t>(shape[1]) * static_cast<std::size_t>(shape[2])) {
+                    return srt::Error(otter::AnalysisError::ModelMismatch,
+                                      "the spectrogram graph returned a truncated tensor");
+                }
                 auto mask = readFlags(features.maskT, frames, "maskT");
                 if (!mask) {
                     return mask.takeError();
@@ -1197,15 +1208,28 @@ namespace otter::tifa {
                                           std::to_string(features.heard.back() + 1) + " or more");
                 }
 
+                auto scores =
+                    readFloats(tensor, static_cast<std::size_t>(shape[1]) * tokens.valid.size(),
+                               "similarities");
+                if (!scores) {
+                    return scores.takeError();
+                }
+                const auto values = scores.take();
+                for (const auto value : values) {
+                    if (!std::isfinite(value)) {
+                        return srt::Error(otter::AnalysisError::ModelMismatch,
+                                          "similarities contains a score that is not finite");
+                    }
+                }
+
                 // The decode wants the tokens it can place, in order: a column whose row the graph
                 // left empty is not a token and must not take a frame.
-                const auto view = tensor->view<float>();
                 std::vector<float> result;
                 result.reserve(features.heard.size() * tokens.valid.size());
                 for (const auto frame : features.heard) {
                     for (std::size_t row = 0; row < tokens.valid.size(); ++row) {
                         if (tokens.valid[row] != 0) {
-                            result.push_back(view[frame * tokens.valid.size() + row]);
+                            result.push_back(values[frame * tokens.valid.size() + row]);
                         }
                     }
                 }
@@ -1583,10 +1607,9 @@ namespace otter::tifa {
                 if (const auto *expectedScheme = schemeForLanguage(language);
                     expectedScheme != nullptr && entry.scheme != expectedScheme) {
                     return srt::Error(srt::Error::InvalidFormat,
-                                      "the tifa variant reads " + language +
-                                          " in the scheme " + expectedScheme +
-                                          ", and the exports declare " + entry.scheme + " for " +
-                                          language);
+                                      "the tifa variant reads " + language + " in the scheme " +
+                                          expectedScheme + ", and the exports declare " +
+                                          entry.scheme + " for " + language);
                 }
                 if (!seen.insert(language + LANGUAGE_SEPARATOR + entry.scheme).second) {
                     return srt::Error(srt::Error::InvalidFormat,
