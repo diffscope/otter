@@ -245,6 +245,72 @@ class Assembly(unittest.TestCase):
         self.assertEqual(entry["version"], version)
         self.assertEqual(entry["compatVersion"], version)
 
+    def test_a_stale_declaration_version_is_refused_outside_the_project(self):
+        self.declare("rmvpe", {
+            "interface": F0, "level": 1, "variant": "rmvpe", "name": "r",
+            "exports": {"sampleRate": 16000, "interval": 0.01},
+            "configuration": {"model": "../../rmvpe.onnx"},
+        }, version="0.4.0.0")
+        (self.models / "rmvpe.onnx").write_bytes(b"weights")
+        output = self.root / "outside-project"
+        manifest = output / "manifest.json"
+        arguments = ["make-package.py", "--declarations", str(self.declarations),
+                     "--variant", "rmvpe", "--models", str(self.models),
+                     "--output", str(output), "--manifest", str(manifest)]
+        output.mkdir()
+        with mock.patch.object(sys, "argv", arguments):
+            with self.assertRaises(SystemExit) as refused:
+                with redirect_stdout(io.StringIO()):
+                    packager.main()
+        self.assertIn("0.4.0.0", str(refused.exception))
+        self.assertIn(packager.project_version(), str(refused.exception))
+        self.assertFalse(manifest.exists())
+        self.assertEqual(list(output.glob("*.zip")), [])
+
+    def test_declared_language_maps_keep_every_document_path(self):
+        self.declare("rmvpe", {
+            "interface": F0, "level": 1, "variant": "rmvpe", "name": "r",
+            "exports": {"sampleRate": 16000, "interval": 0.01},
+            "configuration": {"model": "../../rmvpe.onnx"},
+        })
+        descriptor_path = self.declarations / "rmvpe" / "desc.json"
+        descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
+        descriptor["license"] = {"_": "documents/en.txt", "zh": "documents/zh.txt"}
+        descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8", newline="\n")
+        (self.models / "rmvpe.onnx").write_bytes(b"weights")
+        documents = self.declarations / "rmvpe" / "documents"
+        documents.mkdir()
+        (documents / "en.txt").write_text("license", encoding="utf-8")
+        (documents / "zh.txt").write_text("许可", encoding="utf-8")
+        output = self.root / "mapped-documents"
+        output.mkdir()
+        directory, _, _, shipped_desc, _ = packager.assemble(
+            self.declarations, "rmvpe", self.models, output, None)
+        self.assertEqual(shipped_desc["license"], descriptor["license"])
+        self.assertTrue((directory / "documents" / "en.txt").is_file())
+        self.assertTrue((directory / "documents" / "zh.txt").is_file())
+
+        (documents / "zh.txt").unlink()
+        with self.assertRaises(SystemExit) as refused:
+            packager.assemble(self.declarations, "rmvpe", self.models, output, None)
+        self.assertIn("documents/zh.txt", str(refused.exception))
+
+    def test_colliding_model_basenames_are_all_listed_by_package_path(self):
+        package = self.root / "colliding"
+        (package / "a").mkdir(parents=True)
+        (package / "b").mkdir(parents=True)
+        (package / "a" / "dict.txt").write_text("a", encoding="utf-8")
+        (package / "b" / "dict.txt").write_text("b", encoding="utf-8")
+        (package / "only.onnx").write_text("only", encoding="utf-8")
+        listing = packager.model_digests(
+            package, [Path("a/dict.txt"), Path("b/dict.txt"), Path("only.onnx")])
+        self.assertEqual(list(listing), ["a/dict.txt", "b/dict.txt", "only.onnx"])
+        self.assertEqual(listing["a/dict.txt"], packager.digest(package / "a" / "dict.txt",
+                                                                "sha512"))
+        self.assertEqual(listing["b/dict.txt"], packager.digest(package / "b" / "dict.txt",
+                                                                "sha512"))
+        self.assertEqual(listing["only.onnx"], packager.digest(package / "only.onnx", "sha512"))
+
 
 class Merge(unittest.TestCase):
     """The merge of one package's fragment into the manifest of a release.

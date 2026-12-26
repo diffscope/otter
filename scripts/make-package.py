@@ -44,6 +44,7 @@ fragment under ``--output``. Publication is a separate step.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import importlib.util
 import json
@@ -122,6 +123,16 @@ def digest(path: Path, algorithm: str) -> str:
         for block in iter(lambda: handle.read(CHUNK), b""):
             hasher.update(block)
     return hasher.hexdigest()
+
+
+def model_digests(directory: Path, shipped: list[Path]) -> dict:
+    """Returns the manifest's model digest map, using package paths for every colliding basename."""
+    counts = Counter(inside.name for inside in shipped)
+    return {
+        inside.as_posix() if counts[inside.name] > 1 else inside.name:
+            digest(directory / inside, "sha512")
+        for inside in sorted(shipped)
+    }
 
 
 def declaration_files(variant: Path) -> list[tuple[str, Path]]:
@@ -275,12 +286,21 @@ def complete_metadata(directory: Path, desc: dict, project: dict) -> dict:
         derived["compatVersion"] = desc["version"]
     for field, names in PACKAGE_DOCUMENTS:
         stated = desc.get(field)
-        if isinstance(stated, str):
-            # A declaration that names a document is checked against what the package carries, and
-            # keeps the path it states, which may be a directory below the root.
-            if not (directory / stated.replace("\\", "/")).is_file():
-                raise SystemExit(f"{directory / 'desc.json'}: states {field} {stated!r}, which the "
-                                 f"assembled package does not carry")
+        if stated is not None:
+            # A declaration that names a document or a language map of them keeps its value.
+            # Every referenced path must be present in the assembled package.
+            if isinstance(stated, str):
+                references = [stated]
+            elif isinstance(stated, dict) and all(isinstance(item, str)
+                                                  for item in stated.values()):
+                references = list(stated.values())
+            else:
+                raise SystemExit(f"{directory / 'desc.json'}: {field} must be a path string or a "
+                                 f"language map of path strings")
+            for reference in references:
+                if not (directory / reference.replace("\\", "/")).is_file():
+                    raise SystemExit(f"{directory / 'desc.json'}: states {field} {reference!r}, "
+                                     f"which the assembled package does not carry")
             continue
         for name in names:
             if (directory / name).is_file():
@@ -532,28 +552,29 @@ def main() -> int:
     # confirm the version before anything is written. The other paths read the version when they
     # need it, so --help and a rejected --bundle work in a tree that holds no project.
     bundle = None
+    expected_version = project_version()
     if args.bundle is not None:
-        bundle = bundle_version(args.bundle, project_version())
+        bundle = bundle_version(args.bundle, expected_version)
 
     args.output.mkdir(parents=True, exist_ok=True)
     directory, identifier, version, desc, shipped = assemble(
         args.declarations, args.variant, args.models, args.output, args.license_file,
         project_metadata())
+    if version != expected_version:
+        raise SystemExit(f"{directory / 'desc.json'}: declares version {version} while the "
+                         f"project it is built from declares {expected_version}")
     lint(directory)
     target = archive(directory, version, args.output)
 
     # The release is named after the version of the project, which is also the version the manifest
     # of the release carries, so it is read here rather than before the work of assembling.
     if bundle is None:
-        bundle = project_version()
+        bundle = expected_version
     tag = projectversion.release_tag(bundle)
 
     # Each model is listed with its own digest, so that a host can distinguish a repackaged archive
     # from replaced weights without unpacking either archive.
-    models = {}
-    for inside in sorted(shipped):
-        models[inside.as_posix() if inside.name in models else inside.name] = digest(
-            directory / inside, "sha512")
+    models = model_digests(directory, shipped)
 
     fragment = {
         "id": identifier,

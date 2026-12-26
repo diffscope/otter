@@ -172,7 +172,11 @@ jobs:
         # why the model fixtures are generated and the test packages are prepared above. The script
         # tests run here too: ctest carries them as test_CheckDeclarations, so running them again
         # from this file would only report the same verdict twice.
-        run: ctest --test-dir build/cmake --output-on-failure
+        shell: bash
+        run: |
+          ctest --test-dir build/cmake --output-on-failure \
+            --output-junit build/model-test-results.xml
+          python scripts/check-model-test-results.py build/model-test-results.xml
 
       - name: Check the installed CMake package
         # The test suite exercises the code, and this step exercises the installed package that a
