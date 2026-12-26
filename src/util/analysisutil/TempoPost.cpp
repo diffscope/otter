@@ -68,8 +68,8 @@ namespace otter::tempo {
 
     std::vector<int> chunkStarts(int frames, const Chunking &chunking) {
         std::vector<int> starts;
-        const long long step = static_cast<long long>(chunking.frames) -
-                               2LL * static_cast<long long>(chunking.border);
+        const long long step =
+            static_cast<long long>(chunking.frames) - 2LL * static_cast<long long>(chunking.border);
         if (frames <= 0 || step <= 0) {
             return starts;
         }
@@ -79,9 +79,9 @@ namespace otter::tempo {
             starts.push_back(static_cast<int>(start));
         }
         if (static_cast<long long>(frames) > step && !starts.empty()) {
-            starts.back() = static_cast<int>(static_cast<long long>(frames) -
-                                             (static_cast<long long>(chunking.frames) -
-                                              chunking.border));
+            starts.back() =
+                static_cast<int>(static_cast<long long>(frames) -
+                                 (static_cast<long long>(chunking.frames) - chunking.border));
         }
         return starts;
     }
@@ -93,8 +93,7 @@ namespace otter::tempo {
             return chunk;
         }
         chunk.resize(static_cast<std::size_t>(chunking.samples));
-        const long long base =
-            static_cast<long long>(start) * chunking.hop - chunking.reflectPad;
+        const long long base = static_cast<long long>(start) * chunking.hop - chunking.reflectPad;
         for (long long i = 0; i < chunking.samples; ++i) {
             chunk[static_cast<std::size_t>(i)] = samples[reflectIndex(base + i, size)];
         }
@@ -110,8 +109,7 @@ namespace otter::tempo {
             const int start = starts[k];
             const auto &prediction = predictions[k];
             const long long lo = static_cast<long long>(start) + chunking.border;
-            const long long hi =
-                static_cast<long long>(start) + chunking.frames - chunking.border;
+            const long long hi = static_cast<long long>(start) + chunking.frames - chunking.border;
             const long long first = std::max<long long>(lo, 0);
             const long long last = std::min<long long>(hi, frames);
             if (last <= first) {
@@ -136,15 +134,20 @@ namespace otter::tempo {
         result.reserve(peaks.size());
         // The peaks are frame indices, so truncation is the same as flooring them.
         double current = std::trunc(peaks.front());
+        double previous = current;
         int merged = 1;
         for (std::size_t i = 1; i < peaks.size(); ++i) {
             const double next = std::trunc(peaks[i]);
-            if (next - current <= static_cast<double>(width)) {
+            // Compare original candidates. Comparing with the running mean would split a
+            // contiguous plateau as soon as the mean fell behind its next member.
+            if (next - previous <= static_cast<double>(width)) {
                 ++merged;
                 current += (next - current) / static_cast<double>(merged);
+                previous = next;
             } else {
                 result.push_back(current);
                 current = next;
+                previous = next;
                 merged = 1;
             }
         }
@@ -186,17 +189,22 @@ namespace otter::tempo {
             }
             return times;
         }
-        const auto last = static_cast<long long>(logits.size()) - 2;
         for (const auto peak : peaks) {
-            const auto index = std::clamp<long long>(std::llround(peak), 1, last);
+            const auto rounded = static_cast<long long>(std::llround(peak));
+            if (rounded <= 0 || rounded >= static_cast<long long>(logits.size()) - 1) {
+                times.push_back(peak / fps);
+                continue;
+            }
+            const auto index = rounded;
             const double below = logits[static_cast<std::size_t>(index - 1)];
             const double at = logits[static_cast<std::size_t>(index)];
             const double above = logits[static_cast<std::size_t>(index + 1)];
             const double curvature = below - 2.0 * at + above;
-            double delta = 0;
-            if (std::abs(curvature) > 1e-9) {
-                delta = 0.5 * (below - above) / curvature;
+            if (std::abs(curvature) <= 1e-9) {
+                times.push_back(peak / fps);
+                continue;
             }
+            double delta = 0.5 * (below - above) / curvature;
             delta = std::clamp(delta, -0.5, 0.5);
             times.push_back((static_cast<double>(index) + delta) / fps);
         }
@@ -221,8 +229,7 @@ namespace otter::tempo {
         std::vector<double> odd;
         const auto last = static_cast<long long>(beatLogits.size()) - 1;
         for (std::size_t i = 0; i < peaks.size(); ++i) {
-            const auto index =
-                std::clamp<long long>(std::llround(peaks[i]), 0, last);
+            const auto index = std::clamp<long long>(std::llround(peaks[i]), 0, last);
             auto &group = (i % 2 == 0) ? even : odd;
             group.push_back(beatLogits[static_cast<std::size_t>(index)]);
         }
@@ -283,9 +290,8 @@ namespace otter::tempo {
             return result;
         }
         for (const auto time : times) {
-            const auto nearest = std::min_element(
-                beats.begin(), beats.end(),
-                [time](double left, double right) {
+            const auto nearest =
+                std::min_element(beats.begin(), beats.end(), [time](double left, double right) {
                     return std::abs(left - time) < std::abs(right - time);
                 });
             result.push_back(*nearest);

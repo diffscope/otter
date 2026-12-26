@@ -67,7 +67,8 @@ namespace otter::beatthis {
         // Runs one beat tracking model over a span of audio.
         class BeatThisExecutive : public otter::onnx::OnnxExecutive<TempoApi::Executive> {
         public:
-            BeatThisExecutive(srt::InferenceSpec &spec, std::unique_ptr<ds::InferenceSession> session,
+            BeatThisExecutive(srt::InferenceSpec &spec,
+                              std::unique_ptr<ds::InferenceSession> session,
                               const TempoApi::Exports &schema, const tempo::Chunking &chunking,
                               const tempo::Post &post)
                 : OnnxExecutive(spec), m_session(own(std::move(session))), m_schema(schema),
@@ -83,26 +84,25 @@ namespace otter::beatthis {
         protected:
             srt::Expected<std::unique_ptr<TempoApi::Result>>
                 run(const TempoApi::StartInput &input) override {
-                auto prepared = otter::PreparedSamples::prepare(
-                    input.audio, m_schema.sampleRate, m_schema.channelCount,
-                    m_schema.maxSegmentDuration);
+                auto prepared = otter::PreparedSamples::prepare(input.audio, m_schema.sampleRate,
+                                                                m_schema.channelCount,
+                                                                m_schema.maxSegmentDuration);
                 if (!prepared) {
                     return prepared.takeError();
                 }
                 const auto samples = prepared.take();
 
-                const auto minimum = static_cast<std::size_t>(
-                    std::max<long long>(static_cast<long long>(MINIMUM_SECONDS) *
-                                            m_schema.sampleRate,
-                                        4LL * m_chunking.reflectPad));
+                const auto minimum = static_cast<std::size_t>(std::max<long long>(
+                    static_cast<long long>(MINIMUM_SECONDS) * m_schema.sampleRate,
+                    4LL * m_chunking.reflectPad));
                 if (samples.size() < minimum) {
-                    return srt::Error(
-                        srt::Error::InvalidArgument,
-                        "a tempo analysis needs at least " + std::to_string(MINIMUM_SECONDS) +
-                            " s of audio; the span is " +
-                            std::to_string(static_cast<double>(samples.size()) /
-                                           m_schema.sampleRate) +
-                            " s");
+                    return srt::Error(srt::Error::InvalidArgument,
+                                      "a tempo analysis needs at least " +
+                                          std::to_string(MINIMUM_SECONDS) +
+                                          " s of audio; the span is " +
+                                          std::to_string(static_cast<double>(samples.size()) /
+                                                         m_schema.sampleRate) +
+                                          " s");
                 }
 
                 // One frame per hop, plus the frame that starts at sample zero.
@@ -124,8 +124,8 @@ namespace otter::beatthis {
 
                     // A chunk is always the full length of the graph's input, read from the audio
                     // by reflecting the samples beyond its ends.
-                    const auto chunk = tempo::audioChunk(samples.data(), samples.size(), starts[k],
-                                                         m_chunking);
+                    const auto chunk =
+                        tempo::audioChunk(samples.data(), samples.size(), starts[k], m_chunking);
                     const auto view = otter::PreparedSamples::view(chunk);
                     auto tensor = otter::onnx::waveformTensor(view);
                     if (!tensor) {
@@ -141,24 +141,21 @@ namespace otter::beatthis {
                     }
                     const auto outputs = ran.take();
 
-                    auto keptBeats =
-                        readChunkLogits(outputs.at(tensors::BEATS), m_chunking.frames,
-                                        tensors::BEATS);
+                    auto keptBeats = readChunkLogits(outputs.at(tensors::BEATS), m_chunking.frames,
+                                                     tensors::BEATS);
                     if (!keptBeats) {
                         return keptBeats.takeError();
                     }
                     beatPredictions.push_back(keptBeats.take());
-                    auto keptDownbeats =
-                        readChunkLogits(outputs.at(tensors::DOWNBEATS), m_chunking.frames,
-                                        tensors::DOWNBEATS);
+                    auto keptDownbeats = readChunkLogits(outputs.at(tensors::DOWNBEATS),
+                                                         m_chunking.frames, tensors::DOWNBEATS);
                     if (!keptDownbeats) {
                         return keptDownbeats.takeError();
                     }
                     downbeatPredictions.push_back(keptDownbeats.take());
 
-                    if (input.progress &&
-                        !input.progress(static_cast<double>(k + 1) /
-                                        static_cast<double>(starts.size()))) {
+                    if (input.progress && !input.progress(static_cast<double>(k + 1) /
+                                                          static_cast<double>(starts.size()))) {
                         // The callback answered that the execution does not continue, so the stop
                         // is requested here and the check below reports it.
                         (void) stop();
@@ -168,15 +165,16 @@ namespace otter::beatthis {
                     return stopped.takeError();
                 }
 
-                const auto beatCurve =
-                    tempo::aggregate(beatPredictions, starts, total, m_chunking);
+                const auto beatCurve = tempo::aggregate(beatPredictions, starts, total, m_chunking);
                 const auto downbeatCurve =
                     tempo::aggregate(downbeatPredictions, starts, total, m_chunking);
 
                 const auto estimate = tempo::tempoFromLogits(beatCurve, m_post);
                 std::vector<double> downbeatTimes;
-                for (const auto peak : tempo::peakFrames(downbeatCurve, m_post)) {
-                    downbeatTimes.push_back(peak / m_post.fps);
+                if (!estimate.beats.empty()) {
+                    for (const auto peak : tempo::peakFrames(downbeatCurve, m_post)) {
+                        downbeatTimes.push_back(peak / m_post.fps);
+                    }
                 }
                 const auto downbeats = tempo::snapToBeats(downbeatTimes, estimate.beats);
 
@@ -202,11 +200,10 @@ namespace otter::beatthis {
 
     }
 
-    srt::Expected<std::vector<double>>
-        readChunkLogits(const otter::onnx::TensorPtr &tensor, int frames, const char *what) {
+    srt::Expected<std::vector<double>> readChunkLogits(const otter::onnx::TensorPtr &tensor,
+                                                       int frames, const char *what) {
         if (!tensor) {
-            return srt::Error(otter::AnalysisError::ModelFailed,
-                              std::string(what) + " is missing");
+            return srt::Error(otter::AnalysisError::ModelFailed, std::string(what) + " is missing");
         }
         if (tensor->dataType() != ds::ITensor::Float) {
             return srt::Error(otter::AnalysisError::ModelMismatch,
@@ -245,8 +242,7 @@ namespace otter::beatthis {
         if (schema->sampleRate != MODEL_SAMPLE_RATE) {
             return srt::Error(srt::Error::InvalidFormat,
                               "the beatthis variant runs at " + std::to_string(MODEL_SAMPLE_RATE) +
-                                  " Hz; the exports declare " +
-                                  std::to_string(schema->sampleRate));
+                                  " Hz; the exports declare " + std::to_string(schema->sampleRate));
         }
         if (schema->channelCount != 1) {
             return srt::Error(srt::Error::InvalidFormat,
@@ -267,8 +263,8 @@ namespace otter::beatthis {
         const auto object = value.toObject();
         if (auto checked = otter::manifest::rejectUnknownKeys(
                 object,
-                {"model", "frames", "border", "samples", "hop", "reflectPad", "fps",
-                 "maxpoolWidth", "minLogit", "dedupWidth"},
+                {"model", "frames", "border", "samples", "hop", "reflectPad", "fps", "maxpoolWidth",
+                 "minLogit", "dedupWidth"},
                 "the beatthis configuration");
             !checked) {
             return checked.takeError();
@@ -313,11 +309,13 @@ namespace otter::beatthis {
         };
 
         const std::pair<const char *, int *> counts[] = {
-            {"frames", &result->chunking.frames},   {"border", &result->chunking.border},
-            {"samples", &result->chunking.samples}, {"hop", &result->chunking.hop},
-            {"reflectPad", &result->chunking.reflectPad},
-            {"maxpoolWidth", &result->post.maxpoolWidth},
-            {"dedupWidth", &result->post.dedupWidth},
+            {"frames",       &result->chunking.frames    },
+            {"border",       &result->chunking.border    },
+            {"samples",      &result->chunking.samples   },
+            {"hop",          &result->chunking.hop       },
+            {"reflectPad",   &result->chunking.reflectPad},
+            {"maxpoolWidth", &result->post.maxpoolWidth  },
+            {"dedupWidth",   &result->post.dedupWidth    },
         };
         for (const auto &[key, target] : counts) {
             if (auto read = number(key, *target); !read) {
@@ -338,9 +336,8 @@ namespace otter::beatthis {
             // An overflowing exponent parses as an infinity, which is not a threshold a finite
             // logit can be compared with.
             if (!std::isfinite(minLogit)) {
-                return srt::Error(
-                    srt::Error::InvalidFormat,
-                    "the beatthis configuration needs a finite number for minLogit");
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the beatthis configuration needs a finite number for minLogit");
             }
             result->post.minLogit = minLogit;
         }
@@ -348,10 +345,13 @@ namespace otter::beatthis {
         const auto &chunking = result->chunking;
         const auto &post = result->post;
         const std::pair<const char *, int> positiveCounts[] = {
-            {"frames", chunking.frames},           {"border", chunking.border},
-            {"samples", chunking.samples},         {"hop", chunking.hop},
-            {"reflectPad", chunking.reflectPad},   {"maxpoolWidth", post.maxpoolWidth},
-            {"dedupWidth", post.dedupWidth},
+            {"frames",       chunking.frames    },
+            {"border",       chunking.border    },
+            {"samples",      chunking.samples   },
+            {"hop",          chunking.hop       },
+            {"reflectPad",   chunking.reflectPad},
+            {"maxpoolWidth", post.maxpoolWidth  },
+            {"dedupWidth",   post.dedupWidth    },
         };
         for (const auto &[key, value] : positiveCounts) {
             if (value <= 0) {
@@ -359,6 +359,10 @@ namespace otter::beatthis {
                                   std::string("the beatthis configuration needs a positive ") +
                                       key);
             }
+        }
+        if (post.maxpoolWidth % 2 == 0) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              "the beatthis configuration needs an odd maxpoolWidth");
         }
         // The chunk stride is frames minus twice the border. Computing the comparison in a wider
         // type rejects any pair whose stride would not fit, and also rejects a border so large
@@ -383,9 +387,10 @@ namespace otter::beatthis {
         return std::unique_ptr<srt::ContribConfiguration>(result.release());
     }
 
-    srt::Expected<std::unique_ptr<srt::InferenceExecutive>> BeatThisInterpreter::createInference(
-        srt::InferenceSpec &spec, const srt::ContribImportOptions &,
-        const srt::InferenceRuntimeOptions &) {
+    srt::Expected<std::unique_ptr<srt::InferenceExecutive>>
+        BeatThisInterpreter::createInference(srt::InferenceSpec &spec,
+                                             const srt::ContribImportOptions &,
+                                             const srt::InferenceRuntimeOptions &) {
         const auto configuration =
             spec.configuration() ? spec.configuration()->as<BeatThisConfiguration>() : nullptr;
         const auto schema = spec.exports() ? spec.exports()->as<TempoApi::Exports>() : nullptr;
@@ -397,9 +402,8 @@ namespace otter::beatthis {
         if (!session) {
             return session.takeError();
         }
-        return std::unique_ptr<srt::InferenceExecutive>(
-            new BeatThisExecutive(spec, session.take(), *schema, configuration->chunking,
-                                  configuration->post));
+        return std::unique_ptr<srt::InferenceExecutive>(new BeatThisExecutive(
+            spec, session.take(), *schema, configuration->chunking, configuration->post));
     }
 
 }

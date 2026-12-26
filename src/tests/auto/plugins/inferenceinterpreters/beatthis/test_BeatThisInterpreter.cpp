@@ -185,8 +185,9 @@ namespace {
                       << " samples at " << audio.sampleRate << " Hz)\n";
             return audio;
         }
-        std::cerr << "the real model reads a synthesized click track; no readable 16-bit PCM WAV at "
-                  << REFERENCE_TRACK << "\n";
+        std::cerr
+            << "the real model reads a synthesized click track; no readable 16-bit PCM WAV at "
+            << REFERENCE_TRACK << "\n";
         return clicks(20.0, 0.5);
     }
 
@@ -224,7 +225,7 @@ namespace {
     // value to the model path.
     void writeBeatThis(const std::filesystem::path &root, const char *field, const char *value) {
         writeBeatThisConfiguration(root, std::string(R"({"model": "./tempo.onnx", ")") + field +
-                                              R"(": )" + value + "}");
+                                             R"(": )" + value + "}");
     }
 
 }
@@ -375,17 +376,18 @@ BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RefusesInvalidConfigurationValues)
         const char *field;
     };
     const Case cases[] = {
-        {R"({"model": "./tempo.onnx", "frames": 10, "border": 5})", "frames"},
-        {R"({"model": "./tempo.onnx", "border": 751})", "frames"},
-        {R"({"model": "./tempo.onnx", "reflectPad": 536870912})", "reflectPad"},
-        {R"({"model": "./tempo.onnx", "reflectPad": 2147483647})", "reflectPad"},
-        {R"({"model": "./tempo.onnx", "frames": 0})", "frames"},
-        {R"({"model": "./tempo.onnx", "border": 0})", "border"},
-        {R"({"model": "./tempo.onnx", "samples": 0})", "samples"},
-        {R"({"model": "./tempo.onnx", "hop": 0})", "hop"},
-        {R"({"model": "./tempo.onnx", "maxpoolWidth": 0})", "maxpoolWidth"},
-        {R"({"model": "./tempo.onnx", "dedupWidth": 0})", "dedupWidth"},
-        {R"({"model": "./tempo.onnx", "fps": 0})", "fps"},
+        {R"({"model": "./tempo.onnx", "frames": 10, "border": 5})", "frames"      },
+        {R"({"model": "./tempo.onnx", "border": 751})",             "frames"      },
+        {R"({"model": "./tempo.onnx", "reflectPad": 536870912})",   "reflectPad"  },
+        {R"({"model": "./tempo.onnx", "reflectPad": 2147483647})",  "reflectPad"  },
+        {R"({"model": "./tempo.onnx", "frames": 0})",               "frames"      },
+        {R"({"model": "./tempo.onnx", "border": 0})",               "border"      },
+        {R"({"model": "./tempo.onnx", "samples": 0})",              "samples"     },
+        {R"({"model": "./tempo.onnx", "hop": 0})",                  "hop"         },
+        {R"({"model": "./tempo.onnx", "maxpoolWidth": 0})",         "maxpoolWidth"},
+        {R"({"model": "./tempo.onnx", "maxpoolWidth": 2})",         "maxpoolWidth"},
+        {R"({"model": "./tempo.onnx", "dedupWidth": 0})",           "dedupWidth"  },
+        {R"({"model": "./tempo.onnx", "fps": 0})",                  "fps"         },
     };
 
     Host host;
@@ -446,7 +448,9 @@ BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_RejectsMalformedModelOutput) {
     BOOST_CHECK(wrongTypeResult.error().code() == otter::AnalysisError::ModelMismatch);
 
     const std::vector<std::vector<std::int64_t>> wrongShapes = {
-        {FRAMES}, {1, FRAMES + 1}, {2, FRAMES},
+        {FRAMES},
+        {1, FRAMES + 1},
+        {2, FRAMES},
     };
     for (const auto &shape : wrongShapes) {
         auto wrongShape = ds::Tensor::createFilled<float>(shape, 0.0f);
@@ -513,11 +517,10 @@ BOOST_AUTO_TEST_CASE(test_BeatThisInterpreter_DetectsTheTempoOfARealModel) {
     BOOST_CHECK_GE(result->beats.back(), 0.0);
     BOOST_CHECK_LE(result->beats.back(), duration);
 
-    BOOST_TEST_MESSAGE("the trained model reports " << result->bpm << " BPM over "
-                                                    << result->beats.size() << " beats from "
-                                                    << result->beats.front() << " s to "
-                                                    << result->beats.back() << " s, with "
-                                                    << result->downbeats.size() << " downbeats");
+    BOOST_TEST_MESSAGE("the trained model reports "
+                       << result->bpm << " BPM over " << result->beats.size() << " beats from "
+                       << result->beats.front() << " s to " << result->beats.back() << " s, with "
+                       << result->downbeats.size() << " downbeats");
 
     // The contract makes the downbeats a subset of the beats. A model that finds no bar line is
     // allowed to report none.

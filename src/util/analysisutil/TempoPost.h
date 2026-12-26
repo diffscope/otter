@@ -41,7 +41,7 @@ namespace otter::tempo {
         /// Output frames per second.
         double fps = 50.0;
 
-        /// Width of the maximum filter that a peak has to be the local maximum of.
+        /// Odd width of the centered maximum filter that a peak has to be the local maximum of.
         int maxpoolWidth = 7;
 
         /// Logit below which a frame is not a peak candidate.

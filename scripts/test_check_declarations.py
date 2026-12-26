@@ -455,6 +455,7 @@ class Packages(unittest.TestCase):
             "counts-zero": {"model": "./tempo.onnx", "frames": 0},
             "counts-type": {"model": "./tempo.onnx", "samples": "663000"},
             "counts-large": {"model": "./tempo.onnx", "hop": 2**31},
+            "maxpool-even": {"model": "./tempo.onnx", "maxpoolWidth": 2},
             "fps-zero": {"model": "./tempo.onnx", "fps": 0},
             "fps-infinite": {"model": "./tempo.onnx", "fps": float("inf")},
             "logit-nan": {"model": "./tempo.onnx", "minLogit": float("nan")},

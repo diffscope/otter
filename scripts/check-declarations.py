@@ -703,6 +703,9 @@ def check_beatthis_configuration(where: str, configuration: dict, report: Report
             effective[key] = None
         else:
             effective[key] = value
+    width = effective["maxpoolWidth"]
+    if isinstance(width, int) and width % 2 == 0:
+        report.error(where, "the beatthis maxpoolWidth must be odd so the filter is centered")
     if "fps" in configuration and not positive_number(configuration["fps"]):
         report.error(where, "the beatthis fps must be a finite number greater than zero")
     if "minLogit" in configuration and not finite_number(configuration["minLogit"]):

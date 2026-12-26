@@ -16,7 +16,8 @@ namespace {
 
     // A curve that is below every threshold except at the stated frames, where it is high enough
     // to be a peak.
-    std::vector<double> spikes(std::size_t frames, const std::vector<int> &at, double height = 2.0) {
+    std::vector<double> spikes(std::size_t frames, const std::vector<int> &at,
+                               double height = 2.0) {
         std::vector<double> logits(frames, -3.0);
         for (const auto index : at) {
             if (index >= 0 && static_cast<std::size_t>(index) < frames) {
@@ -100,6 +101,19 @@ BOOST_AUTO_TEST_CASE(test_TempoPost_AdjacentPeaksMergeIntoOne) {
     BOOST_CHECK_CLOSE(peaks.front(), 10.5, 1e-9);
 }
 
+BOOST_AUTO_TEST_CASE(test_TempoPost_ContiguousPlateauMergesAsOnePeak) {
+    const std::vector<double> logits(20, 1.0);
+    const auto peaks = tempo::peakFrames(logits, tempo::Post{});
+    BOOST_REQUIRE_EQUAL(peaks.size(), 1);
+    BOOST_CHECK_CLOSE(peaks.front(), 9.5, 1e-9);
+    const auto direct = tempo::deduplicatePeaks({10.0, 11.0, 12.0}, 1);
+    BOOST_REQUIRE_EQUAL(direct.size(), 1);
+    BOOST_CHECK_CLOSE(direct.front(), 11.0, 1e-9);
+    const auto estimate = tempo::tempoFromLogits(logits, tempo::Post{});
+    BOOST_CHECK(!estimate.hasBpm);
+    BOOST_REQUIRE_EQUAL(estimate.beats.size(), 1);
+}
+
 BOOST_AUTO_TEST_CASE(test_TempoPost_InterpolationMovesThePeakTowardsTheHigherNeighbour) {
     std::vector<double> logits(9, -3.0);
     logits[2] = 1.0;
@@ -109,6 +123,18 @@ BOOST_AUTO_TEST_CASE(test_TempoPost_InterpolationMovesThePeakTowardsTheHigherNei
     BOOST_REQUIRE_EQUAL(times.size(), 1);
     // 0.5 * (1.0 - 1.5) / (1.0 - 4.0 + 1.5) = 1/6 frames to the right.
     BOOST_CHECK_CLOSE(times.front(), (3.0 + 1.0 / 6.0) / 50.0, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(test_TempoPost_EdgeAndFlatPeaksKeepTheirFramePosition) {
+    const auto first = tempo::interpolatePeaks({0.0}, {2.0, 1.0, 0.0}, 50.0);
+    BOOST_REQUIRE_EQUAL(first.size(), 1);
+    BOOST_CHECK_CLOSE(first.front(), 0.0, 1e-9);
+    const auto last = tempo::interpolatePeaks({2.0}, {0.0, 1.0, 2.0}, 50.0);
+    BOOST_REQUIRE_EQUAL(last.size(), 1);
+    BOOST_CHECK_CLOSE(last.front(), 2.0 / 50.0, 1e-9);
+    const auto flat = tempo::interpolatePeaks({1.25}, {0.0, 1.0, 2.0}, 50.0);
+    BOOST_REQUIRE_EQUAL(flat.size(), 1);
+    BOOST_CHECK_CLOSE(flat.front(), 1.25 / 50.0, 1e-9);
 }
 
 BOOST_AUTO_TEST_CASE(test_TempoPost_BeatGridImpliesItsTempo) {
