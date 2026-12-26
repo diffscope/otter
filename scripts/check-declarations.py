@@ -94,6 +94,7 @@ KEY = "org.openvpi.otter.inference.Key"
 
 # Configuration keys of each variant that name a file, split into required and optional keys.
 MODEL_KEYS = {
+    (F0, "astraf0"): {"required": ["model"], "optional": []},
     (F0, "rmvpe"): {"required": ["model"], "optional": []},
     (NOTE, "game"): {
         "required": ["encoder", "segmenter", "estimator", "boundaryToDuration"],
@@ -157,6 +158,7 @@ LANGUAGE_AGNOSTIC_ALIGN = {"ved"}
 # All keys a variant's configuration may contain. The provider rejects any other key at load, so
 # the lint rejects it as well.
 CONFIGURATION_KEYS = {
+    (F0, "astraf0"): {"model"},
     (F0, "rmvpe"): {"model"},
     (NOTE, "game"): {
         "encoder", "segmenter", "estimator", "boundaryToDuration", "durationToBoundary",
@@ -183,6 +185,7 @@ CONFIGURATION_KEYS = {
 # contradicts them, because the front end of the graph runs at a single sample rate and hop size.
 # Every shipped variant also feeds a single channel into its model or models.
 VARIANT_FACTS = {
+    (F0, "astraf0"): {"sampleRate": 16000, "interval": 0.01},
     (F0, "rmvpe"): {"sampleRate": 16000, "interval": 0.01},
     (NOTE, "game"): {"sampleRate": 44100},
     (ALIGN, "hfa"): {},
@@ -204,6 +207,12 @@ VARIANT_FACTS = {
     # rule needs no entry here: it is checked below for every variant.
     (TEMPO, "beatthis"): {"sampleRate": 22050},
     (KEY, "k10"): {"sampleRate": 22050},
+}
+
+# The largest single-span duration each variant can process in one graph pass. Unlike the fixed
+# facts above this is an upper bound, because a smaller declared span remains valid.
+VARIANT_MAX_SEGMENT_DURATION = {
+    (F0, "astraf0"): 15.0,
 }
 
 # The largest value the readers accept for an integer that they narrow to int.
@@ -598,6 +607,14 @@ def check_variant_facts(where: str, interface: str, variant: str, exports: dict,
         models = "models" if variant == "game" else "model"
         report.error(where, f"the {variant} variant feeds its {models} one channel, and the "
                             f"exports declare {channels}")
+    if limit := VARIANT_MAX_SEGMENT_DURATION.get((interface, variant)):
+        value = exports.get("maxSegmentDuration")
+        if value is None:
+            report.error(where, f"the {variant} variant requires maxSegmentDuration no greater "
+                                f"than {limit} s")
+        elif positive_number(value) and value > limit:
+            report.error(where, f"the {variant} variant runs one graph pass for at most {limit} s "
+                                f"per segment; the exports declare {value}")
     if interface == ALIGN and "silenceLabel" not in exports:
         report.error(where, f"the {variant} variant requires silenceLabel, which separates words; "
                             f"the exports declare none")

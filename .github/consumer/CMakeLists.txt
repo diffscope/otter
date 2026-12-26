@@ -43,7 +43,7 @@ endif()
 # category directory above the bundle of one exported plugin. A host that does not use CMake adds
 # lib/synthrt-otter/plugins/inferenceinterpreters of the install prefix instead.
 set(_otter_plugin "")
-foreach(_candidate IN ITEMS otterrmvpe ottergame otterhfa ottertifa ottergameggml ottertifaggml)
+foreach(_candidate IN ITEMS otterastraf0 otterrmvpe ottergame otterhfa ottertifa ottergameggml ottertifaggml)
     if(TARGET synthrt::${_candidate})
         set(_otter_plugin synthrt::${_candidate})
         break()

@@ -32,7 +32,7 @@ Level 1 定义三份契约：
 
 | interface | 产出 | 变体 |
 | :-- | :-- | :-- |
-| `org.openvpi.otter.inference.F0` | 基频曲线与清浊标志 | `rmvpe` |
+| `org.openvpi.otter.inference.F0` | 基频曲线与清浊标志 | `astraf0`、`rmvpe` |
 | `org.openvpi.otter.inference.Note` | 音符区间（可以已知音符为条件） | `game` |
 | `org.openvpi.otter.inference.Align` | 词与音素的时间区间（强制对齐，歌词由调用方给出） | `hfa`、`tifa` |
 
@@ -603,7 +603,7 @@ TIFA 是第二个将模型自带文件一并打包的变体（A29）：五张图
   }
 ```
 
-七个变体的声明不入库（一个变体一个目录），版本均为 0.5.0.0（`inferences/` 布局， A26）；模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。现行发布由标签 `models-v0.5` 承载，内容是六个包的 zip 与一份列出六者的 `manifest.json`（六包清单与 `ved` 不发的理由以 [Packages.md](Packages.md) 为准）。
+八个变体的声明不入库（一个变体一个目录），当前版本均为 0.5.0.0（`inferences/` 布局， A26）。模型文件同样不入库，随各自的包发布。装配由 `scripts/make-package.py` 完成，声明目录由 `--declarations` 给出（缺省指仓根下的 `packages/`，该目录已移出 git 跟踪）。库版本、包版本与 `manifest.json` 的 `bundleVersion` 同源，唯一权威是 `CMakeLists.txt` 的 `project(... VERSION ...)`：脚本从那里读，声明 lint 用它核对声明（A31）。最新已发布版本仍由标签 `models-v0.5` 承载，内容是六个包的 zip 与一份列出六者的 `manifest.json`。`astraf0` 在发布之后加入源码，本地可以装配验证包，但不属于该已发布资产，后续发布须按 A35 与 [Packages.md](Packages.md) 的版本规则提升批次。
 
 ## 7. 插件结构
 
@@ -1007,6 +1007,16 @@ otter 将以下三项职责明确留给宿主，三者缺一不可：
 
 **来源**：用户确认。
 
+### A37 — AstraF0 作为 F0 的 ONNX 变体，不扩展公共旋钮
+
+**决策**：新增 `astraf0` 变体，沿用现有 F0 Level 1 契约与 `voicingThreshold`、`interpolateUnvoiced` 两个旋钮。`voicingThreshold` 对应上游 `threshold`，默认 0.06。`interpolateUnvoiced` 由现有的清音几何插值后处理实现，包声明默认关闭，与上游原始输出一致。上游的 `period_weight` 保持默认值 0 不对外暴露。导出脚本把 log-mel 前端、网络、峰值解码和阈值比较折成一张图，输出 `f0`、`confidence`、`voiced`，provider 只消费契约需要的 `f0` 与 `voiced`。导出固定采用上游单块前向路径，声明与 provider 将 `maxSegmentDuration` 限制在 15 秒以内，切片仍由宿主负责。上游前端对不足 513 个采样的输入先补零，再取由原始长度决定的逻辑帧，provider 在图外复现同一补零并保留原始长度的帧。上游前端在长度恰为帧移整数倍时额外输出 `t = duration` 的尾帧，provider 删除该帧，使每段结果落在半开区间内，下一段以相同的绝对时间提供自己的首帧。会话固定在 CPU，避开小模型在加速器上的 DFT 与归一化算子分区。
+
+**依据**：AstraF0 的采样率、单声道、10 ms 帧间隔、阈值与清浊输出均落在 F0 Level 1 已表达的范围内。`period_weight` 是上游默认关闭的可选精修，README 只说明非零值在干净歌声提高 RPA20、在重噪声下变差，没有可校准的通用范围。为单一变体增加公共字段会让所有 provider 与宿主承担 ABI 变化，却拿不出可评测的默认行为，因此等实际需求与数值评测出现后再决定是否扩展。整图导出避免在 C++ 重写一份 STFT 与 mel 前段。固定 CPU 符合模型轻量且 CPU 单线程即可远快于实时的事实。
+
+**代价（已接受）**：上游的可选周期精修与 GPU 执行首版不可用。模型超过 15 秒的音频由宿主按现有切片流程分段。ONNX 输出与 PyTorch 并非逐位相同，导出脚本以 0.01 Hz 的基频误差上限与完全一致的清浊掩码作为数值门禁。上游 MIT 许可同时覆盖源码与随仓权重，导出产物与包内保留上游 `LICENSE` 原文。
+
+**来源**：用户要求接入并联合测试，授权在许可允许时直接实施。接口评估按最小改动原则采用推荐方案。
+
 ## 9.5 联合审计（实施后）
 
 实施完成后，对 otter、synthrt 与 wolf 三层进行了联合审计，审计维度为稳定性、向后兼容、规范符合度与并行安全。synthrt 与 wolf 无新发现。otter 发现七项问题，均已修复，且每项都补充了能复现原缺陷的用例。
@@ -1035,6 +1045,7 @@ X1、X2、X6 的共同原因是两个提供者各自实现同一套校验，实�
 | **M6** | lite 接入 | **完成**。L1 至 L6 六个阶段全部实现，见 [LiteIntegration.md](LiteIntegration.md) |
 | **M7** | `Align` 契约与 `hfa` 提供者 | **完成**。契约头、提供者、fixture 用例与打包脚本均已实现；0.1.0.0 版 hfa 包曾随 [models-v0.2.0.0](https://github.com/diffscope/otter/releases/tag/models-v0.2.0.0) 发布，其后的 0.2.0.0 版曾由 `models-v0.3.0.0` 提供（历史，两个标签均已删除）；A31 起版本回到 0.1.0.0 并发布为 `models-v0.1`（历史），现行发布为 `models-v0.5`，六个包均为 0.5.0.0。实测与决策见 [plans/HfaAlign.md](plans/HfaAlign.md) |
 | **M8** | `tifa` 提供者 | **完成**（P5 诊断指标与 P6 完整 G2P 按 D2/D3 缓办，属分期决策而非漏做）。声明、插件（五张图各一会话、加载期互检）、候选打分路径、帧解码与时间轴均已落地，`test_TifaInterpreter` 随夹具一起通过。**实测门禁：宿主调用形态（逐 take）下与参考逐边界一致**；batch-8 口径的差异归因于参考自身对批组成敏感（不是移植缺陷）。两种口径的读数、口径裁决与迁移记录见 [plans/TifaAlign.md](plans/TifaAlign.md) §11.10–§11.11 |
+| **M9** | `astraf0` 提供者 | **完成**。契约与公共 API 不变，插件、fixture、声明 lint、权重导出与本地验证包均已落地，见 A37。 |
 
 ### 测试集
 
@@ -1059,6 +1070,7 @@ X1、X2、X6 的共同原因是两个提供者各自实现同一套校验，实�
 **已验证**：包加载（含 `DataOnly`）、解释器发现、链接 otter 不引入类别、经 `Executive::create` 创建执行体、同步与异步执行、取消、输入校验、旋钮传递、四个提供者在 ONNX 图上的完整链路、对齐路径确实运行 `dur2bd`、 `find_package(synthrt-otter)` 从安装树消费、不含 dsinfer 的最小构建正常降级。
 
 **已用真实权重验证**：
+- **AstraF0**：上游 `f1b4d62` 的随仓权重整图导出后，在 1 至 240000 个采样、阈值 0.06 与 0.5 的探针上，保留帧的清浊掩码与 PyTorch 上游逐帧一致，基频最大差 2.90e-4 Hz，置信度最大差 1.37e-6。经 otter 的打包执行体在 220 Hz 谐波探针上输出 100 帧，内部帧全部浊音且中位基频偏 220 Hz 不足 3 Hz，160 个采样的输入正确缩短为 1 帧。真实包与插件接入 lite 后，`otterExtraction` 的裁剪区间定位、有声曲线、两段静音切片、取消以及同轮的 MIDI 提取均通过。该结果证明数值与路径接通，不代表真实歌声数据集上的质量结论。
 - **GAME**：三个合成音 A3 / C4 / E4 转写为 MIDI 57 / 60 / 64，边界位于整秒处，时长与占空比吻合。该验证同时表明，fixture 原先依照提供者的假设声明张量形状，因此测试始终通过而任何真实导出的模型都无法运行； A10 所列的形状修正即由此得出。fixture 现按真实导出编写。
 - **HFA**：v0.0.7 权重经打包后的包，在 `BaiMaRuLuHua_0.wav`（中文）上与参考实现 `dstools-cli hfa` 逐音素比对区间：27 段，标签序列一致，最大边界差 7.5e-7 s（帧长 10 ms）。命令与产物见 [plans/HfaAlign.md](plans/HfaAlign.md) 的真实权重验收一节。
 - **TIFA**：四门语言均通过等价门禁——11 条真实素材 + 31 条合成素材共 42 条，对参考实现音素与词标签序列逐个相等、**逐边界零差异**（判据用宿主的调用形态：一次一个 span）。口径裁决与读数见 [plans/TifaAlign.md](plans/TifaAlign.md) §11.10–§11.11。

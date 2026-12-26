@@ -1,4 +1,4 @@
-if(TARGET otterrmvpe OR TARGET ottergameggml OR TARGET ottertifaggml)
+if(TARGET otterastraf0 OR TARGET otterrmvpe OR TARGET ottergameggml OR TARGET ottertifaggml)
 add_auto_test(test_ContribInterpreterPlugin_Otter.cpp synthrt-otter)
 if(TARGET test_ContribInterpreterPlugin_Otter)
     # Windows resolves a loaded plugin's dependencies beside the executable. The framework is
@@ -11,7 +11,8 @@ if(TARGET test_ContribInterpreterPlugin_Otter)
             VERBATIM
         )
     endif()
-    foreach(_entry IN ITEMS otterrmvpe:rmvpe ottergame:game otterhfa:hfa ottertifa:tifa
+    foreach(_entry IN ITEMS otterastraf0:astraf0 otterrmvpe:rmvpe ottergame:game
+                            otterhfa:hfa ottertifa:tifa
                             ottergameggml:game-ggml ottertifaggml:tifa-ggml)
         string(REPLACE ":" ";" _entry "${_entry}")
         list(GET _entry 0 _plugin)

@@ -39,6 +39,17 @@ F0_EXPORTS = {
     },
 }
 
+ASTRAF0_EXPORTS = {
+    "sampleRate": 16000,
+    "channelCount": 1,
+    "interval": 0.01,
+    "maxSegmentDuration": 15.0,
+    "knobs": {
+        "voicingThreshold": {"minimum": 0.0, "maximum": 1.0, "default": 0.06},
+        "interpolateUnvoiced": {"default": False},
+    },
+}
+
 NOTE_EXPORTS = {
     "sampleRate": 44100,
     "languages": ["zxx"],
@@ -315,6 +326,8 @@ class Packages(unittest.TestCase):
         self.assertEqual(report.errors, 0)
 
     def test_good_packages_pass_clean(self):
+        astraf0 = self.write("astraf0", lint.F0, "astraf0", ASTRAF0_EXPORTS,
+                             {"model": "./astraf0.onnx"})
         rmvpe = self.write("rmvpe", lint.F0, "rmvpe", F0_EXPORTS, {"model": "./rmvpe.onnx"})
         game = self.write("game", lint.NOTE, "game", NOTE_EXPORTS, NOTE_CONFIGURATION, "note")
         hfa = self.write_align("hfa")
@@ -322,7 +335,7 @@ class Packages(unittest.TestCase):
         key = self.write("key", lint.KEY, "k10", KEY_EXPORTS, KEY_CONFIGURATION, "key")
         tempo = self.write("tempo", lint.TEMPO, "beatthis", TEMPO_EXPORTS, TEMPO_CONFIGURATION,
                            "tempo")
-        for package in (rmvpe, game, hfa, tifa, key, tempo):
+        for package in (astraf0, rmvpe, game, hfa, tifa, key, tempo):
             report = self.check(package)
             self.assertEqual((report.errors, report.warnings), (0, 0), package.name)
 
@@ -777,6 +790,22 @@ class Packages(unittest.TestCase):
 
         vocab = copy.deepcopy(ALIGN_VOCAB_JSON)
         cases = {
+            # The astraf0 interpreter: 16 kHz, 10 ms frames, one channel, and at most 15 s.
+            "astraf0-channels": lambda n: self.write(
+                n, lint.F0, "astraf0", exports(ASTRAF0_EXPORTS, channelCount=2),
+                {"model": "./m.onnx"}),
+            "astraf0-rate": lambda n: self.write(
+                n, lint.F0, "astraf0", exports(ASTRAF0_EXPORTS, sampleRate=44100),
+                {"model": "./m.onnx"}),
+            "astraf0-interval": lambda n: self.write(
+                n, lint.F0, "astraf0", exports(ASTRAF0_EXPORTS, interval=0.02),
+                {"model": "./m.onnx"}),
+            "astraf0-long-segment": lambda n: self.write(
+                n, lint.F0, "astraf0", exports(ASTRAF0_EXPORTS, maxSegmentDuration=16.0),
+                {"model": "./m.onnx"}),
+            "astraf0-unbounded": lambda n: self.write(
+                n, lint.F0, "astraf0", exports(ASTRAF0_EXPORTS, maxSegmentDuration=None),
+                {"model": "./m.onnx"}),
             # The rmvpe interpreter: the graph runs at 16 kHz, a frame every 10 ms, one channel.
             "rmvpe-channels": lambda n: self.write(
                 n, lint.F0, "rmvpe", exports(F0_EXPORTS, channelCount=2), {"model": "./m.onnx"}),

@@ -69,6 +69,9 @@ endif()
 # synthrt-dsinfer as a host does.
 if(OTTER_HAS_DSINFER)
     set(_onnx_test_links synthrt-otter onnxutil synthrt::dsinfer)
+    otter_add_interpreter_test(astraf0/test_AstraF0Interpreter.cpp astraf0
+        otterastraf0_objects ${_onnx_test_links}
+        MODEL_CASE test_AstraF0Interpreter/test_AstraF0Interpreter_EstimatesWithTheTrainedModel)
     otter_add_interpreter_test(rmvpe/test_RmvpeInterpreter.cpp rmvpe
         otterrmvpe_objects ${_onnx_test_links}
         MODEL_CASE test_RmvpeInterpreter/test_RmvpeInterpreter_EstimatesWithTheTrainedModel)
@@ -87,8 +90,10 @@ if(OTTER_HAS_DSINFER)
     otter_add_interpreter_test(k10/test_KeyInterpreter.cpp k10
         otterk10_objects ${_onnx_test_links}
         MODEL_CASE test_KeyInterpreter/test_KeyInterpreter_ReadsTheKeyOfARealModel)
-    list(APPEND _otter_plugin_tests test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter
+    list(APPEND _otter_plugin_tests test_AstraF0Interpreter test_RmvpeInterpreter
+                                    test_GameInterpreter test_HfaInterpreter
                                     test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter
+                                    test_AstraF0Interpreter_RealModels
                                     test_RmvpeInterpreter_RealModels test_GameInterpreter_RealModels
                                     test_HfaInterpreter_RealModels test_TifaInterpreter_RealModels
                                     test_BeatThisInterpreter_RealModels
@@ -146,9 +151,8 @@ if(OTTER_HAS_DSINFER)
         add_custom_target(otter_model_fixtures DEPENDS "${OTTER_TEST_FIXTURE_DIR}/.stamp")
         message(STATUS "Model fixtures: generated into ${OTTER_TEST_FIXTURE_DIR}")
     else()
-        message(STATUS "Model fixtures: no Python with onnx and numpy; test_RmvpeInterpreter, "
-                       "test_GameInterpreter, test_HfaInterpreter and test_TifaInterpreter are "
-                       "disabled")
+        message(STATUS "Model fixtures: no Python with onnx and numpy; the ONNX model tests "
+                       "are disabled")
     endif()
 endif()
 
@@ -161,8 +165,9 @@ endif()
 
 # Missing fixtures, driver or runtime at run time are reported with the skip status, which ctest
 # shows as a skip rather than a pass.
-foreach(_model_test IN ITEMS test_RmvpeInterpreter test_GameInterpreter test_HfaInterpreter
-                             test_TifaInterpreter test_BeatThisInterpreter test_KeyInterpreter)
+foreach(_model_test IN ITEMS test_AstraF0Interpreter test_RmvpeInterpreter
+                             test_GameInterpreter test_HfaInterpreter test_TifaInterpreter
+                             test_BeatThisInterpreter test_KeyInterpreter)
     if(TARGET ${_model_test})
         if(_otter_can_make_fixtures)
             add_dependencies(${_model_test} otter_model_fixtures)

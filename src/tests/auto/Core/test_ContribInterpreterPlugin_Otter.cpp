@@ -41,6 +41,13 @@ namespace {
 
 }
 
+#ifdef OTTER_TEST_OTTERASTRAF0_FILE
+BOOST_AUTO_TEST_CASE(otterastraf0FactoryMatchesItsManifest) {
+    checkPlugin(OTTER_TEST_OTTERASTRAF0_FILE, OTTER_TEST_OTTERASTRAF0_MANIFEST,
+                srt::InferenceInterpreterPlugin::IID);
+}
+#endif
+
 #ifdef OTTER_TEST_OTTERRMVPE_FILE
 BOOST_AUTO_TEST_CASE(otterrmvpeFactoryMatchesItsManifest) {
     checkPlugin(OTTER_TEST_OTTERRMVPE_FILE, OTTER_TEST_OTTERRMVPE_MANIFEST,

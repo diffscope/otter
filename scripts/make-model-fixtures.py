@@ -36,6 +36,11 @@ from onnx.reference import ReferenceEvaluator
 RMVPE_RATE = 16000
 RMVPE_HOP = 160
 
+# AstraF0 also runs at 16 kHz and 10 ms frames. It declares a 15 s segment cap so each host span
+# stays inside one upstream forward-pass chunk of 1600 frames.
+ASTRAF0_RATE = 16000
+ASTRAF0_MAX_SEGMENT_DURATION = 15.0
+
 # The beat tracker runs at 22.05 kHz with a hop of 441 samples, which is one frame every 20 ms, in
 # chunks of 1500 frames. The fixture's downbeat head marks every fourth beat.
 TEMPO_RATE = 22050
@@ -255,6 +260,61 @@ def build_rmvpe(path: Path) -> None:
         helper.make_node("GreaterOrEqual", ["phase", "cut"], ["uv"]),
     ]
     _save(helper.make_graph(nodes, "rmvpe", [waveform, threshold], [f0, uv]), path)
+
+
+def build_astraf0(path: Path) -> None:
+    """waveform [1, samples] + threshold scalar -> f0, confidence, voiced.
+
+    Every output has shape [1, frames], with frames equal to samples // 160 + 1. The curve ramps
+    from 100 Hz. Confidence for frame index i is ((i % 100) + 0.5) / 100, which keeps every frame
+    away from the thresholds used by the tests. Unvoiced f0 values are zero and voiced is true
+    exactly when confidence exceeds threshold.
+    """
+    waveform = helper.make_tensor_value_info("waveform", TensorProto.FLOAT, [1, "samples"])
+    threshold = helper.make_tensor_value_info("threshold", TensorProto.FLOAT, [])
+    f0 = helper.make_tensor_value_info("f0", TensorProto.FLOAT, [1, "frames"])
+    confidence = helper.make_tensor_value_info("confidence", TensorProto.FLOAT, [1, "frames"])
+    voiced = helper.make_tensor_value_info("voiced", TensorProto.BOOL, [1, "frames"])
+
+    nodes = [
+        helper.make_node("Shape", ["waveform"], ["shape"]),
+        _const("one", np.array([1], dtype=np.int64)),
+        _const("two", np.array([2], dtype=np.int64)),
+        helper.make_node("Slice", ["shape", "one", "two"], ["samples"]),
+        _const("hop", np.array([160], dtype=np.int64)),
+        helper.make_node("Div", ["samples", "hop"], ["quotient"]),
+        _const("one_frame", np.array([1], dtype=np.int64)),
+        helper.make_node("Add", ["quotient", "one_frame"], ["frames_vector"]),
+        _const("axis_zero_vector", np.array([0], dtype=np.int64)),
+        helper.make_node("Squeeze", ["frames_vector", "axis_zero_vector"], ["frames"]),
+        _const("zero_i", np.array([0], dtype=np.int64)),
+        _const("step_i", np.array([1], dtype=np.int64)),
+        _const("axis_zero", np.array([0], dtype=np.int64)),
+        helper.make_node("Squeeze", ["zero_i", "axis_zero"], ["zero_i_s"]),
+        helper.make_node("Squeeze", ["step_i", "axis_zero"], ["step_i_s"]),
+        helper.make_node("Range", ["zero_i_s", "frames", "step_i_s"], ["index"]),
+        helper.make_node("Cast", ["index"], ["index_f"], to=TensorProto.FLOAT),
+        _const("base_hz", np.array([100.0], dtype=np.float32)),
+        helper.make_node("Add", ["index_f", "base_hz"], ["ramp"]),
+        _const("hundred", np.array([100], dtype=np.int64)),
+        helper.make_node("Mod", ["index", "hundred"], ["phase"]),
+        helper.make_node("Cast", ["phase"], ["phase_f"], to=TensorProto.FLOAT),
+        _const("half", np.array([0.5], dtype=np.float32)),
+        helper.make_node("Add", ["phase_f", "half"], ["shifted"]),
+        _const("hundred_f", np.array([100.0], dtype=np.float32)),
+        helper.make_node("Div", ["shifted", "hundred_f"], ["confidence_vector"]),
+        helper.make_node("Greater", ["confidence_vector", "threshold"], ["voiced_vector"]),
+        _const("zero_f", np.array([0.0], dtype=np.float32)),
+        helper.make_node("Where", ["voiced_vector", "ramp", "zero_f"], ["f0_vector"]),
+        helper.make_node("Unsqueeze", ["f0_vector", "axis_zero"], ["f0"]),
+        helper.make_node("Unsqueeze", ["confidence_vector", "axis_zero"], ["confidence"]),
+        helper.make_node("Unsqueeze", ["voiced_vector", "axis_zero"], ["voiced"]),
+    ]
+    _save(
+        helper.make_graph(nodes, "astraf0", [waveform, threshold],
+                          [f0, confidence, voiced]),
+        path,
+    )
 
 
 def build_note_encoder(path: Path) -> None:
@@ -1725,6 +1785,105 @@ def main() -> int:
         },
     )
 
+    astraf0 = output / "fixture-astraf0"
+    build_astraf0(astraf0 / "inferences" / "f0" / "astraf0.onnx")
+    astraf0_exports = {
+        "sampleRate": ASTRAF0_RATE,
+        "channelCount": 1,
+        "interval": 0.01,
+        "maxSegmentDuration": ASTRAF0_MAX_SEGMENT_DURATION,
+        "knobs": {
+            "voicingThreshold": {"minimum": 0.0, "maximum": 1.0, "default": 0.06},
+            "interpolateUnvoiced": {"default": False},
+        },
+    }
+    write_package(
+        astraf0,
+        "otter/fixture-astraf0",
+        {
+            "f0": {
+                "interface": "org.openvpi.otter.inference.F0",
+                "level": 1,
+                "variant": "astraf0",
+                "name": "Fixture AstraF0",
+                "exports": astraf0_exports,
+                "configuration": {
+                    "model": "./astraf0.onnx",
+                },
+            }
+        },
+    )
+
+    astraf0_wrong_rate = output / "fixture-astraf0-wrong-rate"
+    build_astraf0(astraf0_wrong_rate / "inferences" / "f0" / "astraf0.onnx")
+    write_package(
+        astraf0_wrong_rate,
+        "otter/fixture-astraf0-wrong-rate",
+        {
+            "f0": {
+                "interface": "org.openvpi.otter.inference.F0",
+                "level": 1,
+                "variant": "astraf0",
+                "name": "Fixture AstraF0 at the wrong rate",
+                "exports": dict(astraf0_exports, sampleRate=44100),
+                "configuration": {"model": "./astraf0.onnx"},
+            }
+        },
+    )
+
+    astraf0_too_long = output / "fixture-astraf0-too-long"
+    build_astraf0(astraf0_too_long / "inferences" / "f0" / "astraf0.onnx")
+    write_package(
+        astraf0_too_long,
+        "otter/fixture-astraf0-too-long",
+        {
+            "f0": {
+                "interface": "org.openvpi.otter.inference.F0",
+                "level": 1,
+                "variant": "astraf0",
+                "name": "Fixture AstraF0 with an oversized segment",
+                "exports": dict(astraf0_exports, maxSegmentDuration=16.0),
+                "configuration": {"model": "./astraf0.onnx"},
+            }
+        },
+    )
+
+    astraf0_no_limit = output / "fixture-astraf0-no-max-duration"
+    build_astraf0(astraf0_no_limit / "inferences" / "f0" / "astraf0.onnx")
+    astraf0_unbounded_exports = dict(astraf0_exports)
+    del astraf0_unbounded_exports["maxSegmentDuration"]
+    write_package(
+        astraf0_no_limit,
+        "otter/fixture-astraf0-no-max-duration",
+        {
+            "f0": {
+                "interface": "org.openvpi.otter.inference.F0",
+                "level": 1,
+                "variant": "astraf0",
+                "name": "Fixture AstraF0 with no segment limit",
+                "exports": astraf0_unbounded_exports,
+                "configuration": {"model": "./astraf0.onnx"},
+            }
+        },
+    )
+
+    astraf0_two_channels = output / "fixture-astraf0-two-channels"
+    build_astraf0(astraf0_two_channels / "inferences" / "f0" / "astraf0.onnx")
+    write_package(
+        astraf0_two_channels,
+        "otter/fixture-astraf0-two-channels",
+        {
+            "f0": {
+                "interface": "org.openvpi.otter.inference.F0",
+                "level": 1,
+                "variant": "astraf0",
+                "name": "Fixture AstraF0 declaring two channels",
+                "exports": dict(astraf0_exports, channelCount=2),
+                "configuration": {"model": "./astraf0.onnx"},
+            }
+        },
+    )
+
     tempo = output / "fixture-tempo"
     build_tempo(tempo / "inferences" / "tempo" / "tempo.onnx")
     write_package(
@@ -2212,6 +2371,7 @@ def main() -> int:
     )
 
     print(f"wrote {rmvpe}")
+    print(f"wrote {astraf0} and the four astraf0 refusal fixtures")
     print(f"wrote {note} and {no_known_notes}")
     print(f"wrote {align}, {reordered} and {tifa}")
     print(f"wrote {wrong_rate}, {unnumbered}, {no_alignment}, {no_default}, "

@@ -42,6 +42,7 @@ if(OTTER_HAS_DSINFER)
     # The headers of the providers use otter and synthrt only, so onnxutil, the code the providers
     # share, and dsinfer are private to their sources.
     set(_onnx_links analysisutil onnxutil synthrt::dsinfer)
+    otter_add_interpreter_plugin(otterastraf0 astraf0 LINKS_PRIVATE ${_onnx_links})
     otter_add_interpreter_plugin(otterrmvpe rmvpe LINKS_PRIVATE ${_onnx_links})
     otter_add_interpreter_plugin(ottergame game LINKS_PRIVATE ${_onnx_links})
     otter_add_interpreter_plugin(otterhfa hfa LINKS_PRIVATE ${_onnx_links})
